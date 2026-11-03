@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { getConfig } from "../config.js";
 import { HttpClient } from "../servopa/http-client.js";
 import {
-  parseGroupListing, parseGroupDetails,
+  parseGroupListing, parseGroupCatalog, parseGroupDetails,
   type GroupAdministrationRate, type GroupAssembly,
 } from "../servopa/groups.js";
 import type { GroupAssemblyRule } from "../servopa/group-rules.js";
@@ -72,25 +72,41 @@ export async function runGroupSync(payload: GroupSyncPayload = {}, runId?: strin
   ]);
   const rawGroups = payload.groups ?? [...source.map((row) => Number(row.nr_grupo)), ...existing.map((row) => row.nr_grupo)];
   if (rawGroups.some((g) => !Number.isSafeInteger(g) || g <= 0 || g > 9999)) throw new Error("Invalid group number in database source");
-  const groups = [...new Set(rawGroups)].sort((a, b) => a - b);
+  let groups = [...new Set(rawGroups)].sort((a, b) => a - b);
   const existingByGroup = new Map(existing.map((row) => [row.nr_grupo, row]));
   const results: { nr_grupo: number; status: "sucesso" | "parcial" | "falha"; alterado: boolean;
     secoes: Record<string, { status: string; quantidade?: number; erro?: string }>; erro?: string }[] = [];
-  logger.log("Group sync started", { dryRun, groupCount: groups.length });
-  if (!groups.length) return { workflow: "groups-sync", dryRun, groupCount: 0, errorCount: 0, results };
+  const catalog = new Map<number, ReturnType<typeof parseGroupListing>>();
   const client = new HttpClient({ ...getConfig().servopa, timeout: 30_000 });
   try {
     let loginError: unknown;
     try { await client.login(); } catch (error) { loginError = error; }
+    if (!payload.groups) {
+      if (loginError) throw loginError;
+      for (const segmento of ["M", "I"]) {
+        const response = await client.post("/vendas/grupos",
+          new URLSearchParams({ segmento, grupofrm: "", tp_lance: "S" }), { retrySafe: true });
+        if (!response.ok) throw new Error(`Group catalog search failed - HTTP ${response.status}`);
+        for (const { nr_grupo, ...listing } of parseGroupCatalog(await response.text())) {
+          if (listing.segmento !== segmento) throw new Error("Group catalog segment mismatch");
+          catalog.set(nr_grupo, listing);
+        }
+      }
+      groups = [...new Set([...groups, ...catalog.keys()])].sort((a, b) => a - b);
+    }
+    logger.log("Group sync started", { dryRun, groupCount: groups.length, catalogCount: catalog.size });
     for (const group of groups) {
       const started = new Date().toISOString();
       const result: typeof results[number] = { nr_grupo: group, status: "falha", alterado: false, secoes: {} };
       try {
         if (loginError) throw loginError;
-        const listingResponse = await client.post("/vendas/grupos",
-          new URLSearchParams({ grupofrm: String(group), tp_lance: "S" }), { retrySafe: true });
-        if (!listingResponse.ok) throw new Error(`Group search failed - HTTP ${listingResponse.status}`);
-        const listing = parseGroupListing(await listingResponse.text(), group);
+        let listing = catalog.get(group);
+        if (!listing) {
+          const listingResponse = await client.post("/vendas/grupos",
+            new URLSearchParams({ grupofrm: String(group), tp_lance: "S" }), { retrySafe: true });
+          if (!listingResponse.ok) throw new Error(`Group search failed - HTTP ${listingResponse.status}`);
+          listing = parseGroupListing(await listingResponse.text(), group);
+        }
         const detailResponse = await client.get(`/vendas/grupos/${group}/S`);
         if (!detailResponse.ok) throw new Error(`Group details failed - HTTP ${detailResponse.status}`);
         const details = parseGroupDetails(await detailResponse.text(), group);
@@ -125,7 +141,8 @@ export async function runGroupSync(payload: GroupSyncPayload = {}, runId?: strin
     await client.logout().catch(() => undefined);
     await client.close();
   }
-  return { workflow: "groups-sync", dryRun, groupCount: groups.length,
+  return { workflow: "groups-sync", dryRun, groupCount: groups.length, catalogCount: catalog.size,
+    newGroupCount: groups.filter((group) => !existingByGroup.has(group)).length,
     successCount: results.filter((row) => row.status === "sucesso").length,
     partialCount: results.filter((row) => row.status === "parcial").length,
     errorCount: results.filter((row) => row.status === "falha").length,

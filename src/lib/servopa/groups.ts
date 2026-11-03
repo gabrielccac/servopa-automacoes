@@ -86,15 +86,23 @@ export function assertGroupPage(html: string, group: number): void {
   const headings = $("h3").map((_, e) => text($(e).text())).get();
   if (!headings.includes(`Informações do Grupo: ${group}`)) throw new Error(`Could not confirm group ${group} in portal response`);
 }
-export function parseGroupListing(html: string, group: number) {
+export function parseGroupCatalog(html: string) {
   const $ = load(html);
   const tables = tableWithHeaders($, ["Grupo", "Segmento", "Meses", "Assembléia", "Lance", "Contemplados", "Vagas", "Visualizar"]);
-  if (tables.length !== 1) throw new Error(`Group ${group} search did not return a recognized listing`);
-  const matches = rows($, tables[0], 8).filter(({ cells }) => integer(cells[0], 1) === group);
-  if (matches.length !== 1) throw new Error(`Group ${group} was not uniquely found in commercial listing`);
-  const c = matches[0].cells;
-  if (c[1] !== "M" && c[1] !== "I") throw new Error("Unknown group segment");
-  return { segmento: c[1], prazo_total_meses: integer(c[2], 1), vagas_disponiveis: integer(c[6]), disponivel: true };
+  if (tables.length !== 1) throw new Error("Group search did not return a recognized listing");
+  const items = rows($, tables[0], 8).map(({ cells: c }) => {
+    if (c[1] !== "M" && c[1] !== "I") throw new Error("Unknown group segment");
+    return { nr_grupo: integer(c[0], 1, 9999), segmento: c[1], prazo_total_meses: integer(c[2], 1),
+      vagas_disponiveis: integer(c[6]), disponivel: true };
+  });
+  if (!items.length) throw new Error("Unexpected empty group catalog");
+  return unique(items, (row) => String(row.nr_grupo));
+}
+export function parseGroupListing(html: string, group: number) {
+  const match = parseGroupCatalog(html).find((row) => row.nr_grupo === group);
+  if (!match) throw new Error(`Group ${group} was not uniquely found in commercial listing`);
+  const { nr_grupo: _number, ...listing } = match;
+  return listing;
 }
 function parseCharacteristics($: CheerioAPI) {
   const fields = new Map<string, string>();

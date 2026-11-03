@@ -39,7 +39,10 @@ test("group sync discovers all groups, supports dry run, and logs partial/failed
   t.mock.method(HttpClient.prototype, "close", async () => undefined);
   t.mock.method(HttpClient.prototype, "post", async (path: string, body?: string | URLSearchParams) => {
     assert.equal(path, "/vendas/grupos");
-    return { ok: true, text: async () => groupListingFixture(Number(new URLSearchParams(body).get("grupofrm"))) } as never;
+    const form = new URLSearchParams(body);
+    const html = form.get("segmento") === "M" ? groupListingFixture(9998).replace("<td>I</td>", "<td>M</td>")
+      : groupListingFixture(Number(form.get("grupofrm")) || 9999);
+    return { ok: true, text: async () => html } as never;
   });
   t.mock.method(HttpClient.prototype, "get", async (path: string) => {
     assert.ok(path.endsWith("/S"));
@@ -64,24 +67,28 @@ test("group sync discovers all groups, supports dry run, and logs partial/failed
     return new Response(null, { status: 201 });
   });
   const logger = { log: () => undefined };
-  assert.equal((await runGroupSync({ dryRun: true }, "fixture-run", logger)).groupCount, 1);
+  const discovered = await runGroupSync({ dryRun: true }, "fixture-run", logger);
+  assert.equal(discovered.groupCount, 2);
+  assert.equal(discovered.catalogCount, 2);
+  assert.equal(discovered.newGroupCount, 2);
+  assert.deepEqual(discovered.results.map((r) => r.nr_grupo), [9998, 9999]);
   assert.equal(groupWrites, 0);
   assert.equal(logs.length, 0);
-  assert.equal((await runGroupSync({}, "fixture-run", logger)).successCount, 1);
+  assert.equal((await runGroupSync({ groups: [9999] }, "fixture-run", logger)).successCount, 1);
   assert.equal(logs[0].trigger_run_id, "fixture-run");
   stored[0].proxima_assembleia_em = "2026-11-23T19:00:00+00:00";
-  assert.equal((await runGroupSync({}, "fixture-run-2", logger)).changedCount, 0);
+  assert.equal((await runGroupSync({ groups: [9999] }, "fixture-run-2", logger)).changedCount, 0);
   const previousRules = structuredClone(stored[0].regras_assembleias);
   failRules = true;
-  assert.equal((await runGroupSync({}, "fixture-run-3", logger)).partialCount, 1);
+  assert.equal((await runGroupSync({ groups: [9999] }, "fixture-run-3", logger)).partialCount, 1);
   assert.deepEqual(stored[0].regras_assembleias, previousRules);
   wrongGroup = true;
   const before = groupWrites;
-  assert.equal((await runGroupSync({}, "fixture-run-4", logger)).errorCount, 1);
+  assert.equal((await runGroupSync({ groups: [9999] }, "fixture-run-4", logger)).errorCount, 1);
   assert.equal(groupWrites, before);
   assert.equal(logs.at(-1)!.status, "falha");
   wrongGroup = false;
   failAudit = true;
-  await assert.rejects(runGroupSync({}, "fixture-run-5", logger), /database write failed/);
+  await assert.rejects(runGroupSync({ groups: [9999] }, "fixture-run-5", logger), /database write failed/);
   await assert.rejects(runGroupSync({ groups: [0] }, undefined, logger), /requires groups/);
 });

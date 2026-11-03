@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseGroupDetails, parseGroupListing, groupNumber } from "./groups.js";
+import { parseGroupDetails, parseGroupListing, parseGroupCatalog, groupNumber } from "./groups.js";
 import { parseGroupAssemblyRules, validateGroupAssemblyRules } from "./group-rules.js";
 import { groupListingFixture, groupDetailsFixture, groupRulesFixture } from "../../../test-fixtures/groups.js";
 
@@ -58,4 +58,54 @@ LANCE FIDELIDADE 10%;`);
   const invalid = structuredClone(rules);
   invalid[1].modalidades[1].percentual = null;
   assert.throws(() => validateGroupAssemblyRules(invalid), /Inconsistent/);
+});
+
+test("catalog discovers groups without customer contracts and rejects malformed or duplicate listings", () => {
+  assert.deepEqual(parseGroupCatalog(groupListingFixture(2100)).map((g) => g.nr_grupo), [2100]);
+  assert.throws(() => parseGroupCatalog("<html>Login</html>"), /recognized listing/);
+  const html = groupListingFixture(2100);
+  const row = /<tbody>([\s\S]*?)<\/tbody>/.exec(html)![1];
+  assert.throws(() => parseGroupCatalog(html.replace("</tbody>", row + "</tbody>")), /Duplicate/);
+});
+
+test("older numbered group rules preserve unspecified free-bid embedding", () => {
+  const rules = parseGroupAssemblyRules("- ORDEM DE CONTEMPLACAO:\n1) SORTEIO\n2) LANCE LIVRE\n3) LANCE FIXO DE 30%");
+  assert.equal(validateGroupAssemblyRules(rules)[0].modalidades.length, 3);
+  assert.deepEqual(rules[0].modalidades[1], { ordem: 2, tipo: "LIVRE", percentual: null,
+    embutido: null, percentual_embutido: null });
+  const short = parseGroupAssemblyRules("CONTEMPLACOES:\nSORTEIO.\nLANCE LIVRE.\nPARTICIPA EM APENAS UMA MODALIDADE DE LANCE.");
+  assert.equal(validateGroupAssemblyRules(short)[0].modalidades.length, 2);
+  assert.ok(short[0].observacoes[0].startsWith("PARTICIPA"));
+  const parity = parseGroupAssemblyRules("- CONTEMPLAÇÕES:\nASSEMBLEIAS IMPARES CONTEMPLACAO SORTEIO;\nASSEMBLEIAS PARES CONTEMPLACAO LANCE LIVRE.");
+  assert.deepEqual(validateGroupAssemblyRules(parity)[0].modalidades.map((m) => [m.tipo, m.assembleias_paridade]), [["SORTEIO", "IMPAR"], ["LIVRE", "PAR"]]);
+  const legacy = parseGroupAssemblyRules("SORTEIO PELA LOTERIA FEDERAL\nDESEMPATE DO LANCE PELA LOTERIA FEDERAL\nLANCE EMBUTIDO DE 10%");
+  assert.equal(validateGroupAssemblyRules(legacy)[0].modalidades.length, 1);
+  assert.ok(legacy[0].observacoes.includes("LANCE EMBUTIDO DE 10%"));
+});
+
+test("Flex Pro rules preserve limited bids, payoff bids, ranges and Fidelidade from assembly 13", () => {
+  const rules = parseGroupAssemblyRules(`*GRUPO COM PRODUTO FLEX PRO*
+- ORDEM DE CONTEMPLACAO ATE A 12ª ASSEMBLEIA:
+SORTEIO
+LANCE LIVRE SEM EMBUTIDO
+LANCE LIMITADO
+LANCE QUITACAO
+- ORDEM DE CONTEMPLACAO A PARTIR DA 13ª ASSEMBLEIA:
+SORTEIO
+LANCE FIDELIDADE DE 30%
+LANCE LIMITADO
+LANCE QUITACAO
+- NA MODALIDADE LANCE LIMITADO, O CONSORCIADO PODERA
+OFERTAR LANCE A PARTIR DE 10% ATE NO MAXIMO 45%
+- NA MODALIDADE LANCE QUITACAO, O CONSORCIADO DEVERA
+OFERTAR LANCE CORRESPONDENTE A 100% DO SALDO DEVEDOR`);
+  assert.equal(validateGroupAssemblyRules(rules).length, 2);
+  assert.deepEqual(rules.map((r) => [r.assembleia_inicio, r.assembleia_fim]), [[1, 12], [13, null]]);
+  assert.deepEqual(rules[0].modalidades[2], { ordem: 3, tipo: "LIMITADO", percentual: null,
+    embutido: null, percentual_embutido: null, percentual_minimo: 10, percentual_maximo: 45 });
+  assert.equal(rules[0].modalidades[3].tipo, "QUITACAO");
+  assert.equal(rules[1].modalidades[1].tipo, "FIDELIDADE");
+  const invalid = structuredClone(rules);
+  invalid[0].modalidades[2].percentual_minimo = 50;
+  assert.throws(() => validateGroupAssemblyRules(invalid), /limited bid range/);
 });

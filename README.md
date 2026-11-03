@@ -48,8 +48,10 @@ e-mail dependem de processos externos a este repositório.
 
 ## Desenvolvimento
 
-A task `groups-sync` consulta os grupos distintos de `bd_producao` e os já
-armazenados em `grupos`. Atualiza cadastro, regras por faixa de assembleia,
+A task `groups-sync` descobre os grupos na listagem atual do Servopa por segmento
+(Móveis e Imóveis), inclusive grupos sem contratos na nossa base ou ausentes no
+CSV de vendas. Une essa listagem aos grupos de `bd_producao` e aos já armazenados
+em `grupos`. Uma falha na descoberta interrompe a carga antes de gravar dados. Atualiza cadastro, regras por faixa de assembleia,
 taxas de administração com suas condições e calendário; registra cada tentativa
 em `grupos_sincronizacoes`. Não coleta mais histórico de lances nem grava planos.
 Execute com `{ "dryRun": true }` para ler o portal sem gravar, ou
