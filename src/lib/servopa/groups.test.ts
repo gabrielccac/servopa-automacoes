@@ -23,6 +23,9 @@ test("group parser extracts structured phases, rates and calendar without retire
   assert.ok(result.regras_assembleias.data[0].observacoes.some((s) => s.includes("CONFORME SALDO")));
   assert.ok(result.regras_assembleias.data[2].observacoes.some((s) => s.includes("12 PARCELAS")));
   assert.equal(parseGroupListing(groupListingFixture(), 9999).vagas_disponiveis, 1018);
+  const unconfirmed = parseGroupDetails(groupDetailsFixture().replace("A realizar", "A confirmar"), 9999).assembleias;
+  assert.equal(unconfirmed.status, "ok");
+  if (unconfirmed.status === "ok") assert.equal(unconfirmed.data[0].situacao, "A confirmar");
   assert.throws(() => parseGroupDetails(groupDetailsFixture(), 9998), /confirm group/);
   assert.throws(() => groupNumber("1,2oops"), /numeric/);
 });

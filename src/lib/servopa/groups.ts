@@ -159,7 +159,7 @@ function parseAssemblies($: CheerioAPI): GroupAssembly[] {
   const tables = tableWithHeaders($, ["Assembléia", "Data", "Local", "Cidade", "Situação", "Visualizar"]);
   if (tables.length !== 1) throw new Error("Missing group assembly table");
   const items = rows($, tables[0], 6).map(({ cells: c }) => {
-    if (!c[2] || !c[3] || !["realizada", "a realizar"].includes(normalized(c[4]))) throw new Error("Unknown assembly location/status");
+    if (!c[2] || !c[3] || !["realizada", "a realizar", "a confirmar"].includes(normalized(c[4]))) throw new Error("Unknown assembly location/status");
     return { numero: integer(c[0], 1), ...dateTime(c[1]), local: c[2], cidade: c[3], situacao: c[4] };
   });
   if (!items.length) throw new Error("Unexpected empty group assembly table");
