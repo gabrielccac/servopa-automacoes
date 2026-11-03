@@ -1,4 +1,31 @@
-# Estado da entrega — 29/10/2026
+# Estado da entrega — 03/11/2026
+
+## Atualização de produção — 03/11/2026
+
+Worker ativo **20261103.2**, SDK 4.5.16, 16 tarefas. Deploy:
+https://cloud.trigger.dev/projects/v3/proj_wmgnkaivkyvudwfshcad/deployments/wqrj12n9
+
+A sincronização de grupos descobre os catálogos atuais de Móveis e Imóveis no
+portal Servopa, sem depender de contratos existentes ou do CSV de vendas. Mantém
+as referências do banco e os crons existentes. Reconhece Limitado e Quitação,
+limites percentuais explícitos, regras numeradas, Lance Livre sem indicação de
+embutido, paridade das assembleias e situação de calendário A confirmar.
+
+41 testes e TypeScript estrito aprovados. Carga real no worker 20261103.1:
+`run_06gq4k85crben2vef49h9918a2`, 150 grupos descobertos, 118 acrescentados,
+148 sucessos e 2 parciais somente no calendário. Após o ajuste de A confirmar,
+`run_06gq4llii4ti4v507l6ub91ea2` no worker 20261103.2 reprocessou 3114 e 3304
+com 2 sucessos e zero falhas. Auditoria REST final em 03/11 às 13:56 São Paulo:
+150 grupos com regras, taxas e calendário válidos; último status de cada um
+com sucesso; nenhuma referência do catálogo ausente nem grupo original removido.
+São 250 faixas, 2.476 condições de taxa e 8.195 assembleias. Grupo 2100 confirmado:
+2 faixas, 8 taxas e 1 assembleia. Permanecem 19 colunas, sem migração adicional.
+
+A publicação incluiu somente correções de grupos sobre a versão publicada.
+O ajuste de ofertas group-hierarchy-v2 de 02/11 continua local, sem deploy.
+Os dados completos e backups permanecem em .local, fora do repositório público.
+
+## Registro histórico de 29/10/2026
 
 Esta é uma fotografia, não uma afirmação permanente. Consulte o worker ativo e o
 Git antes de trabalhar. O código e os guias são distribuídos pelo repositório

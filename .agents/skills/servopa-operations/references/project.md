@@ -152,6 +152,19 @@ use `dryRun: true`.
 
 ## Grupos e JSONB
 
+`groups-sync` descobre o catálogo atual diretamente em `/vendas/grupos`, pesquisando
+os segmentos M e I sem número de grupo. Une os resultados a `bd_producao` e aos
+grupos já cadastrados. `groups: [...]` restringe uma execução manual aos números
+informados. O CSV do Daily Sync não limita a descoberta. Falha de descoberta aborta
+antes de gravar; seções individuais inválidas preservam os dados anteriores.
+Regras reconhecem também `LIMITADO` e `QUITACAO`. Em Limitado, quando explícitos
+na fonte, `percentual_minimo` e `percentual_maximo` guardam a faixa; condições de
+quitação sobre saldo devedor permanecem nas observações, sem tratá-las como
+percentual do crédito. Nenhuma coluna adicional é necessária.
+Quando a fonte alterna sorteio/lance por assembleias pares e ímpares, cada
+modalidade conserva `assembleias_paridade: "PAR" | "IMPAR"`. Em Lance Livre sem
+indicação sobre embutido, `embutido: null` significa não informado.
+
 Os campos fixos mantidos incluem grupo, segmento, prazo total, vagas, número de
 consorciados, vencimento, percentuais de embutido/reserva/seguro, tipo de sorteio,
 seguro/grupo, próxima assembleia, disponibilidade e `updated_at`.
