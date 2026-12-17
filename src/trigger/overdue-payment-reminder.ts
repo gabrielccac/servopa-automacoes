@@ -10,10 +10,10 @@ import type { ServopaCustomerRef } from "../lib/servopa/customer-context.js";
 import { HttpClient } from "../lib/servopa/http-client.js";
 import { buildDateScopedReminderIdempotencyKey } from "../lib/idempotency.js";
 import { normalizePhone } from "../lib/parsers.js";
+import { dispatchPaymentReminders, type PendingPaymentReminder } from "../lib/reminders/payment-notifications.js";
 import {
   logReminderProgress,
   parseReminderPayload,
-  sendReminderMessage,
   sleep,
   type ReminderTaskInput,
 } from "../lib/reminders/shared.js";
@@ -36,10 +36,8 @@ import {
   buildOverduePaymentD15Message,
 } from "../lib/whatsapp/templates.js";
 import {
-  getSendResponseExternalId,
   getZApiConfig,
   sendExecutionSummary,
-  type ZApiButtonAction,
   type ZApiSendTextResponse,
 } from "../lib/whatsapp/zapi.js";
 
@@ -299,30 +297,6 @@ function buildOverdueReminderMessage(
   );
 }
 
-function buildButtonActions(boleto: CustomerPaymentInstallment): ZApiButtonAction[] {
-  const buttonActions: ZApiButtonAction[] = [];
-
-  if (boleto.boleto_url) {
-    buttonActions.push({
-      id: "1",
-      type: "URL",
-      url: boleto.boleto_url,
-      label: "Boleto",
-    });
-  }
-
-  if (boleto.pix_url) {
-    buttonActions.push({
-      id: buttonActions.length === 0 ? "1" : "2",
-      type: "URL",
-      url: boleto.pix_url,
-      label: "Pix",
-    });
-  }
-
-  return buttonActions;
-}
-
 function summarizeResult(result: OverduePaymentReminderResult) {
   if (result.status === "failed") {
     return {
@@ -418,6 +392,15 @@ export const overduePaymentReminder = task({
 
     const client = new HttpClient(getConfig().servopa);
     const results: OverduePaymentReminderResult[] = [];
+    const pending: PendingPaymentReminder<{
+      customer: OverduePaymentRecord;
+      stage: OverdueReminderStage;
+      selectedTarget: OverdueSelectionTarget;
+      paymentInfo: CustomerPaymentInfoResult;
+    }>[] = [];
+    let sentMessageCount = 0;
+    let plannedMessageCount = 0;
+    let logErrorCount = 0;
 
     try {
       if (selectedRecords.length > 0) {
@@ -494,45 +477,22 @@ export const overduePaymentReminder = task({
                 entry.customer,
                 selectedTarget.hasMultiplePendencies,
               );
-              const buttonActions = buildButtonActions(selectedTarget.selectedBoleto);
-              const { sendMode, sendResponse } = await sendReminderMessage(zapiConfig, {
+              pending.push({
+                context: { customer: entry.customer, stage: entry.stage, selectedTarget, paymentInfo },
                 phone,
+                quota: `${customerRef.grupo}.${customerRef.plano}-${customerRef.digito}`,
                 message: reminderMessage,
-                buttonActions,
-                refreshButtonActions: async () => {
-                  await refreshCustomerPaymentLinks(client, customerRef, selectedTarget.selectedBoleto);
-                  return buildButtonActions(selectedTarget.selectedBoleto);
-                },
-                dryRun,
-              });
-              const status = dryRun ? "dry-run" : "sent";
-
-              results.push({
-                customer: entry.customer,
-                status,
-                stage: entry.stage,
-                selectedTarget,
-                paymentInfo,
-                reminderMessage,
-                sendMode,
-                sendResponse,
-              });
-
-              if (shouldPersistReminderLogs) {
-                await upsertReminderLog({
+                boleto: selectedTarget.selectedBoleto,
+                refreshLinks: () => refreshCustomerPaymentLinks(client, customerRef, selectedTarget.selectedBoleto),
+                log: {
                   idempotency_key: idempotencyKey,
-                  nr_contrato: String(entry.customer.nr_contrato || "").trim(),
+                  nr_contrato: customerRef.nr_contrato,
                   nm_consorciado: entry.customer.nm_consorciado,
                   cd_whatsapp: entry.customer.cd_whatsapp,
                   reminder_type: entry.stage.reminderType,
                   reference_date: referenceDate,
-                  status: "sent",
-                  message_body: reminderMessage,
-                  external_message_id: getSendResponseExternalId(sendResponse),
-                  last_error: null,
-                  sent_at: new Date().toISOString(),
-                });
-              }
+                },
+              });
             }
           }
         } catch (error) {
@@ -562,17 +522,14 @@ export const overduePaymentReminder = task({
         }
 
         const processedCount = index + 1;
-        const sentLikeCount = results.filter(
-          (result) => result.status === "sent" || result.status === "dry-run",
-        ).length;
         const skippedCount = results.filter((result) => result.status === "skipped").length;
         const errorCount = results.filter((result) => result.status === "failed").length;
 
         logReminderProgress(logger, {
-          label: "Overdue payment reminder",
+          label: "Overdue payment reminder preparation",
           processed: processedCount,
           total: selectedRecords.length,
-          sentCount: sentLikeCount,
+          sentCount: 0,
           skippedCount,
           errorCount,
           lastContract: entry.customer.nr_contrato,
@@ -581,6 +538,11 @@ export const overduePaymentReminder = task({
         if (processedCount < selectedRecords.length) {
           await sleep(500);
         }
+      }
+      const dispatched = await dispatchPaymentReminders(zapiConfig, pending, dryRun, logger);
+      ({ sentMessageCount, plannedMessageCount, logErrorCount } = dispatched);
+      for (const { context, ...outcome } of dispatched.results) {
+        results.push({ ...context, ...outcome });
       }
     } finally {
       await client.logout().catch(() => undefined);
@@ -606,7 +568,8 @@ export const overduePaymentReminder = task({
       await sendExecutionSummary(
         [
           `Lembrete de inadimplência concluído em ${todayIso}.`,
-          `${sentResults.length} mensagens enviadas, ${skippedResults.length} ignoradas e ${failedResults.length} falhas.`,
+          `${sentMessageCount} mensagens enviadas, ${skippedResults.length} cotas ignoradas e ${failedResults.length} falhas.`,
+          ...(logErrorCount > 0 ? [`${logErrorCount} registros de envio com erro ao salvar.`] : []),
           `Elegíveis por régua hoje: ${stageEligibleRecords.length}.`,
         ].join("\n"),
       );
@@ -622,6 +585,9 @@ export const overduePaymentReminder = task({
       stageEligibleCount: stageEligibleRecords.length,
       selectedCount: selectedRecords.length,
       sentCount: sentResults.length,
+      sentMessageCount,
+      plannedMessageCount,
+      logErrorCount,
       dryRunCount: dryRunResults.length,
       skippedCount: skippedResults.length,
       errorCount: failedResults.length,

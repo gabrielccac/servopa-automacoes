@@ -31,7 +31,7 @@ export function parseGroupOfferHierarchy(group: number, rules: unknown): OfferGr
 export function offerPrecheck(current: TrackedLanceState | null, group: OfferGroupConfig | undefined) {
   if (!group || group.erro) return "group_rules_unavailable" as const;
   if (!group.hierarquia_fidelidade.length) return "group_has_no_fidelidade" as const;
-  if (!current?.tp_lance || current.pct_lance === null) return "unknown_current_lance" as const;
+  if (!current?.tp_lance || current.pct_lance === null) return null;
   const type = current.tp_lance.trim().toUpperCase();
   if (type !== "FIXO" && type !== "FIDELIDADE") return "unsupported_current_lance_type" as const;
   if (type === "FIDELIDADE") {
@@ -48,7 +48,8 @@ export function getNextOfferStep(
   hierarchy: number[],
 ): OfferStep | null {
   if (offerPrecheck(current, { nr_grupo: 0, hierarquia_fidelidade: hierarchy })) return null;
-  const index = current!.tp_lance!.trim().toUpperCase() === "FIDELIDADE" ? hierarchy.indexOf(current!.pct_lance!) : -1;
+  const index = current?.tp_lance?.trim().toUpperCase() === "FIDELIDADE" && current.pct_lance !== null
+    ? hierarchy.indexOf(current.pct_lance) : -1;
   const pct = hierarchy.slice(index + 1).reverse().find((value) =>
     availableOptions.some((option) => option.lance_type === "FIDELIDADE" && option.pct_lance === value));
   return pct === undefined ? null : { lanceType: "FIDELIDADE", pctLance: pct, reminderType: `offer_fidelidade_${pct}` };

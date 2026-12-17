@@ -86,9 +86,8 @@ async function zapiRequest<T>(
 
   const payload = await parseJsonResponse(response);
   if (!response.ok) {
-    throw new Error(
-      `Z-API request failed for ${path} - HTTP ${response.status} - ${JSON.stringify(payload)}`,
-    );
+    const details = path === "/send-document/pdf" ? "" : ` - ${JSON.stringify(payload)}`;
+    throw new Error(`Z-API request failed for ${path} - HTTP ${response.status}${details}`);
   }
 
   return payload as T;
@@ -140,6 +139,21 @@ export async function sendButtonActionsMessage(
   return zapiRequest<ZApiSendTextResponse>(config, "/send-button-actions", {
     method: "POST",
     body: JSON.stringify(input),
+  });
+}
+
+export async function sendPdfMessage(
+  config: ZApiConfig,
+  input: { phone: string; fileName: string; bytes: Buffer; messageId: string },
+): Promise<ZApiSendTextResponse> {
+  return zapiRequest<ZApiSendTextResponse>(config, "/send-document/pdf", {
+    method: "POST",
+    body: JSON.stringify({
+      phone: input.phone,
+      fileName: input.fileName,
+      messageId: input.messageId,
+      document: `data:application/pdf;base64,${input.bytes.toString("base64")}`,
+    }),
   });
 }
 

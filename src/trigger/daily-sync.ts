@@ -1,6 +1,6 @@
 import { logger, task } from "@trigger.dev/sdk";
 import { getConfig } from "../lib/config.js";
-import { fetchDailyReports, getTodayBrtText, parseFileTable } from "../lib/servopa/downloads.js";
+import { fetchDailyReports, fetchOrGenerateDownload, getTodayBrtText, parseFileTable, type DiscoveredDownloadFile } from "../lib/servopa/downloads.js";
 import { HttpClient } from "../lib/servopa/http-client.js";
 import { parseAsOfDate, readDryRun } from "../lib/reminders/shared.js";
 import {
@@ -14,6 +14,33 @@ import { getTodayIsoDateInSaoPaulo } from "../lib/supabase/customers.js";
 import { sendExecutionSummary } from "../lib/whatsapp/zapi.js";
 import { fidelidadeSync } from "./fidelidade-sync.js";
 
+async function fetchProductionDownload(client: HttpClient, forceFresh = false) {
+  logger.log("Fetching or generating BD_PRODUCAO", { forceFresh });
+  const file = await fetchOrGenerateDownload(client, {
+    fileNameIncludes: "BD_PRODUCAO",
+    forceFresh,
+    triggerPayload: {
+      dt_ini: "01/01/2025",
+      dt_fin: getTodayBrtText(),
+      grupo: "",
+      ano: "",
+      categoria: "PRO",
+    },
+  });
+  logger.log("BD_PRODUCAO ready", { file: file.fileName, generatedAt: file.fileDate, source: file.source });
+  return file;
+}
+
+async function syncProductionDownload(client: HttpClient, file: DiscoveredDownloadFile) {
+  logger.log("Downloading BD_PRODUCAO CSV");
+  const url = new URL(file.fileUrl);
+  const buffer = await client.getBuffer(url.pathname + url.search);
+  logger.log("Syncing bd_producao", { file: file.fileName, sizeKb: Math.round(buffer.length / 1024) });
+  const result = await syncBdProducaoCsv(buffer.toString("utf-8"));
+  logger.log("Synced bd_producao", { rowCount: result.rowCount });
+  return result;
+}
+
 export const dailySync = task({
   id: "daily-sync",
   maxDuration: 900,
@@ -21,9 +48,10 @@ export const dailySync = task({
   run: async (payload: unknown) => {
     const input =
       payload && typeof payload === "object" && !Array.isArray(payload)
-        ? (payload as { dryRun?: boolean; asOfDate?: unknown; sendSummary?: boolean })
+        ? (payload as { dryRun?: boolean; asOfDate?: unknown; sendSummary?: boolean; refreshProductionOnly?: boolean })
         : null;
     const dryRun = readDryRun(payload);
+    const refreshProductionOnly = input?.refreshProductionOnly === true;
     const sendSummary = input?.sendSummary !== false;
     const asOfDate = parseAsOfDate(input?.asOfDate);
     const syncDate = asOfDate ?? getTodayIsoDateInSaoPaulo();
@@ -33,6 +61,7 @@ export const dailySync = task({
         workflow: "daily-sync",
         mode: "dry-run",
         asOfDate,
+        ...(refreshProductionOnly ? { refreshProductionOnly } : {}),
         sideEffects: {
           supabaseWrites: 0,
           reportGeneration: 0,
@@ -46,6 +75,18 @@ export const dailySync = task({
       logger.log("Logging in to Servopa for daily sync");
       await client.login();
       logger.log("Logged in to Servopa");
+
+      if (refreshProductionOnly) {
+        const file = await fetchProductionDownload(client, true);
+        const sync = await syncProductionDownload(client, file);
+        if (sync.rowCount === 0) throw new Error("Fresh BD_PRODUCAO report has no records");
+        await client.logout();
+        return {
+          workflow: "daily-sync",
+          mode: "production-refresh",
+          sync: { bdProducao: { fileName: file.fileName, fileDate: file.fileDate, rowCount: sync.rowCount } },
+        };
+      }
 
       // Revenue and customer reports do not depend on the overdue PDF.
       let latestFile: ReturnType<typeof parseFileTable>[number] | undefined;
@@ -90,17 +131,7 @@ export const dailySync = task({
         disponivelParaVender: disponivelParaVenderFile?.fileName ?? "not found",
       });
 
-      logger.log("Downloading BD_PRODUCAO CSV");
-      const productionUrl = new URL(productionDownload.fileUrl);
-      const productionCsvBuffer = await client.getBuffer(
-        productionUrl.pathname + productionUrl.search,
-      );
-      logger.log("Syncing bd_producao", {
-        file: productionDownload.fileName,
-        sizeKb: Math.round(productionCsvBuffer.length / 1024),
-      });
-      const bdProducaoSync = await syncBdProducaoCsv(productionCsvBuffer.toString("utf-8"));
-      logger.log("Synced bd_producao", { rowCount: bdProducaoSync.rowCount });
+      const bdProducaoSync = await syncProductionDownload(client, productionDownload);
 
       logger.log("Downloading BD_CLIENTES CSV");
       const clientesUrl = new URL(clientesDownload.fileUrl);
@@ -227,6 +258,7 @@ export const dailySync = task({
           bdClientes: {
             fileName: clientesDownload.fileName,
             rowCount: bdClientesSync.rowCount,
+            welcomeQueued: bdClientesSync.welcomeQueued,
           },
           resultadoUltimasAssembleias: assembleiasSync
             ? {

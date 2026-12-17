@@ -34,6 +34,7 @@ import {
   type SubmitBidCandidate,
 } from "../lib/supabase/submit-bid.js";
 import { getTodayIsoDateInSaoPaulo } from "../lib/supabase/customers.js";
+import { EffectError, runEffect } from "../lib/supabase/effects.js";
 import {
   buildBidReceiptMessage,
 } from "../lib/whatsapp/templates.js";
@@ -753,14 +754,21 @@ export const submitBid = task({
         simulationResults.push({ customer, status: "simulated", simulation });
         if (stopBeforeRegister) continue;
 
+        const receiptKey = buildDateScopedReminderIdempotencyKey(
+          BID_COMPROVANTE_REMINDER_TYPE,
+          contract,
+          reminderReferenceDate,
+        );
+        let writingSuccessLog = false;
         try {
-          register = await registerCustomerBid(
-            client,
-            registration,
-            {
+          register = await runEffect(
+            "bid",
+            [bidLog.idempotency_key],
+            () => registerCustomerBid(client, registration, {
               currentInfo: simulation.currentInfo,
               eventInfo: simulation.eventInfo,
-            },
+            }),
+            (result) => result.registerResponse.protocolo.trim() || null,
           );
 
           logger.log("Submit bid register success", {
@@ -771,6 +779,7 @@ export const submitBid = task({
             comprovanteUrl: register.comprovanteUrl,
           });
 
+          writingSuccessLog = true;
           await upsertBidLog({
             ...bidLog,
             status: "submitted",
@@ -778,6 +787,7 @@ export const submitBid = task({
             url_comprovante: register.comprovanteUrl,
             last_error: null,
           });
+          writingSuccessLog = false;
 
           const messageBody = buildBidReceiptMessage(
             customer.nm_consorciado,
@@ -789,25 +799,21 @@ export const submitBid = task({
             throw new Error("Customer does not have a valid WhatsApp number");
           }
 
-          const sendResponse = await sendButtonActionsMessage(zapiConfig, {
-            phone,
-            message: messageBody,
-            buttonActions: [
-              {
-                id: "1",
-                type: "URL",
-                label: "Acessar comprovante",
-                url: register.comprovanteUrl,
-              },
-            ],
-          });
+          const url = register.comprovanteUrl;
+          const sendResponse = await runEffect(
+            "bid_receipt",
+            [receiptKey],
+            () => sendButtonActionsMessage(zapiConfig, {
+              phone,
+              message: messageBody,
+              buttonActions: [{ id: "1", type: "URL", label: "Acessar comprovante", url }],
+            }),
+            getSendResponseExternalId,
+          );
 
+          writingSuccessLog = true;
           await upsertReminderLog({
-            idempotency_key: buildDateScopedReminderIdempotencyKey(
-              BID_COMPROVANTE_REMINDER_TYPE,
-              contract,
-              reminderReferenceDate,
-            ),
+            idempotency_key: receiptKey,
             nr_contrato: contract,
             nm_consorciado: customer.nm_consorciado,
             cd_whatsapp: customer.cd_whatsapp,
@@ -846,22 +852,15 @@ export const submitBid = task({
 
           const isRegisterFailure = register === null;
 
-          if (isRegisterFailure && indicatesPreviousProtocol(errorMessage)) manualReview.add(contract);
-          await upsertBidLog({
-            ...bidLog,
-            status: isRegisterFailure ? "failed" : "submitted",
-            protocolo: register?.registerResponse.protocolo ?? null,
-            url_comprovante: register?.comprovanteUrl ?? null,
-            last_error: errorMessage,
-          });
-
-          if (!isRegisterFailure) {
+          // Uma reserva bloqueada ou um retorno perdido pode corresponder a um sucesso.
+          if (error instanceof EffectError || writingSuccessLog) {
+            manualReview.add(contract);
+          } else if (isRegisterFailure) {
+            if (indicatesPreviousProtocol(errorMessage)) manualReview.add(contract);
+            await upsertBidLog({ ...bidLog, status: "failed", last_error: errorMessage });
+          } else {
             await upsertReminderLog({
-              idempotency_key: buildDateScopedReminderIdempotencyKey(
-                BID_COMPROVANTE_REMINDER_TYPE,
-                contract,
-                reminderReferenceDate,
-              ),
+              idempotency_key: receiptKey,
               nr_contrato: contract,
               nm_consorciado: customer.nm_consorciado,
               cd_whatsapp: customer.cd_whatsapp,
