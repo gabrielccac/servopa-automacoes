@@ -1,5 +1,6 @@
 import { buildDateScopedReminderIdempotencyKey } from "../idempotency.js";
 import { normalizePhone } from "../parsers.js";
+import { reserveTextReminder } from "../supabase/text-operations.js";
 import { requestWithRetries } from "../servopa/http-client.js";
 import {
   fetchReminderLogs,
@@ -258,6 +259,7 @@ export async function runTextReminderWorkflow<TCustomer>(
   const initialCustomers = payloadCustomers ?? (await options.fetchCustomers(asOfDate ?? undefined));
   const shouldApplyReminderLogFilter = !payloadCustomers || respectIdempotency;
   const shouldPersistLogs = !dryRun;
+  const protectedSend = !dryRun && process.env.SERVOPA_TEXT_OPERATIONS === "true";
   const getIdempotencyKeyValue =
     options.getIdempotencyKeyValue ?? options.getContract;
   const dedupedCustomers: TCustomer[] = [];
@@ -326,6 +328,7 @@ export async function runTextReminderWorkflow<TCustomer>(
       referenceDate,
     );
     let reminderMessage: string | null = null;
+    let accepted = false;
 
     try {
       reminderMessage = options.buildMessage(customer);
@@ -338,8 +341,6 @@ export async function runTextReminderWorkflow<TCustomer>(
           message: reminderMessage,
           reason: "Customer does not have a valid WhatsApp number",
         };
-        results.push(skippedResult);
-
         if (shouldPersistLogs) {
           await upsertReminderLog({
             idempotency_key: idempotencyKey,
@@ -356,6 +357,7 @@ export async function runTextReminderWorkflow<TCustomer>(
           });
         }
 
+        results.push(skippedResult);
         continue;
       }
 
@@ -363,10 +365,27 @@ export async function runTextReminderWorkflow<TCustomer>(
       let status: ReminderExecutionStatus = "dry-run";
 
       if (!dryRun) {
-        sendResponse = await sendTextMessage(options.zapiConfig, {
-          phone,
-          message: reminderMessage,
-        });
+        const finish = protectedSend ? await reserveTextReminder(idempotencyKey) : undefined;
+        if (finish === null) {
+          results.push({ customer, status: "skipped", message: reminderMessage, reason: "Operation already completed" });
+          continue;
+        }
+        try {
+          sendResponse = await sendTextMessage(options.zapiConfig, { phone, message: reminderMessage });
+        } catch (error) {
+          if (finish) {
+            await finish(null);
+            throw new Error("Uncertain text reminder; reconcile before retry");
+          }
+          throw error;
+        }
+        const externalId = getSendResponseExternalId(sendResponse)?.trim() || null;
+        if (finish && !externalId) {
+          await finish(null);
+          throw new Error("Missing provider ID; reconcile before retry");
+        }
+        accepted = true;
+        if (finish) await finish(externalId);
         status = "sent";
       }
 
@@ -376,8 +395,6 @@ export async function runTextReminderWorkflow<TCustomer>(
         message: reminderMessage,
         sendResponse,
       };
-      results.push(successResult);
-
       if (shouldPersistLogs) {
         await upsertReminderLog({
           idempotency_key: idempotencyKey,
@@ -394,8 +411,11 @@ export async function runTextReminderWorkflow<TCustomer>(
           sent_at: new Date().toISOString(),
         });
       }
+      results.push(successResult);
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage = accepted
+        ? "Provider accepted message; reconcile operation and reminder log"
+        : error instanceof Error ? error.message : String(error);
       results.push({
         customer,
         status: "failed",
@@ -403,7 +423,8 @@ export async function runTextReminderWorkflow<TCustomer>(
         error: errorMessage,
       });
 
-      if (shouldPersistLogs) {
+      // Never replace a concurrent success or an accepted send with a retryable failure.
+      if (shouldPersistLogs && !protectedSend && !accepted) {
         await upsertReminderLog({
           idempotency_key: idempotencyKey,
           nr_contrato: String(options.getContract(customer) || "").trim(),
