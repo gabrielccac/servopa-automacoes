@@ -98,7 +98,7 @@ function dateToIso(date: Date | null): string | null {
 }
 
 function getTodayInSaoPaulo(asOfDate?: string): Date {
-  if (asOfDate) return new Date(`${asOfDate}T12:00:00.000Z`);
+  if (asOfDate) return new Date(`${asOfDate}T00:00:00.000Z`);
 
   const now = new Date();
   const formatter = new Intl.DateTimeFormat("en-CA", {

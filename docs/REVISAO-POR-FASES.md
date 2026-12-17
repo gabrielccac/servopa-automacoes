@@ -100,6 +100,32 @@ As tarefas menores ainda podem conter a execução diretamente em src/trigger.
 As rotinas de HTTP preservam tentativas limitadas para 403 explícito.
 Um timeout de registro não é uma recusa: não repetir sem conferir o protocolo.
 
+## Fase 5: conferir uma data sem disparar tarefas
+
+`npm run diagnose -- --date 2026-12-17` exercita 16 grupos de cenários
+independentes com dados fictícios. Para filtrar: `--workflow welcome`.
+O resultado esperado de boas-vindas é 0 na primeira carga, 1 para um novo
+titular com duas cotas e 0 quando ele já existia. O diagnóstico de ativos
+mantém válido o último dia de contrato também com data manual.
+
+Para um contrato do histórico de decisões, use `--snapshot exemplo-v1.json
+--contract TEST-A --workflow offers`. Consulte [Diagnóstico](DIAGNOSTICO.md)
+para distinguir exemplos, replay e verificações que exigem homologação.
+O comando verify:offline inclui os testes do diagnóstico.
+
+## Antes de publicar
+
+1. Validar 004 e check_welcome com o esquema de homologação; 005 é separada.
+   Conferir permissões, funções 006–009, formatos de IDs e telefones e o
+   contrato da resposta no n8n. Não usar os testes destrutivos em base real.
+2. Comparar snapshots e contagens com o worker ativo. Validar os horários,
+   o primeiro snapshot de clientes e a política D-5/D-2/D0 com o responsável.
+3. Planejar a troca sem execuções concorrentes, autorizar o deploy separadamente
+   e observar falhas por etapa, 403, tempo de coleta e operações não concluídas.
+   Não ativar o agrupamento de relatórios sem comparar com a coleta sequencial.
+4. Se houver divergência, pausar a etapa, preservar reservas e logs e reconciliar
+   efeitos externos antes de restaurar a versão anterior.
+
 ## Sequência
 
 | Etapa | Evidência para revisão |
