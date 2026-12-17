@@ -10,6 +10,7 @@
     "verify:operations": "node scripts/verify-operations.mjs",
     "check": "npm run typecheck && npm test",
     "typecheck:strict": "tsc --noEmit --noUnusedLocals --noUnusedParameters",
+    "history": "node --import tsx --import ./scripts/offline.mjs scripts/history.ts",
     "workflow": "tsx scripts/workflow.ts"
   },
   "keywords": [],
