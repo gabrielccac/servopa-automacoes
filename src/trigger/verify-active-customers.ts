@@ -1,6 +1,6 @@
 import { logger, task } from "@trigger.dev/sdk";
 import { altSupabaseRestGetAll, altSupabaseRestPatch } from "../lib/supabase/client.js";
-import { parseAsOfDate } from "../lib/reminders/shared.js";
+import { parseAsOfDate, readDryRun } from "../lib/reminders/shared.js";
 
 interface AltCustomerRow {
   cpf: string | null;
@@ -308,7 +308,7 @@ export const verifyActiveCustomers = task({
       payload && typeof payload === "object" && !Array.isArray(payload)
         ? (payload as { dryRun?: boolean; verbose?: boolean; asOfDate?: unknown })
         : null;
-    const dryRun = input?.dryRun ?? false;
+    const dryRun = readDryRun(payload);
     const verbose = input?.verbose ?? false;
     const asOfDate = parseAsOfDate(input?.asOfDate);
     const today = getTodayInSaoPaulo(asOfDate ?? undefined);

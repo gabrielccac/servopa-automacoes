@@ -3,6 +3,9 @@ import { getTodayIsoDateInSaoPaulo } from "../lib/supabase/customers.js";
 import { offerReminder } from "./offer-reminder.js";
 import { submitBid } from "./submit-bid.js";
 import { groupsSync } from "./groups-sync.js";
+import { readDryRun } from "../lib/reminders/shared.js";
+
+type ScheduleInput = { timestamp: Date; dryRun?: boolean };
 
 function scheduledDate(timestamp: Date, days: number[]): string {
   if (!(timestamp instanceof Date) || Number.isNaN(timestamp.getTime())) {
@@ -16,12 +19,14 @@ function scheduledDate(timestamp: Date, days: number[]): string {
   return date;
 }
 
-export async function runScheduledBids(payload: { timestamp: Date }) {
+export async function runScheduledBids(payload: ScheduleInput) {
+  const preview = readDryRun(payload) ? { dryRun: true } : undefined;
   const asOfDate = scheduledDate(payload.timestamp, [6, 14, 18]);
   const dtVenc = Number(asOfDate.slice(8)) + 2;
   logger.log("Scheduled bid batch", { asOfDate, dtVenc });
   return submitBid.triggerAndWait(
-    { dtVenc, asOfDate, respectIdempotency: true },
+    { dtVenc, asOfDate, respectIdempotency: true, ...preview },
+    preview ? { maxAttempts: 1 } :
     {
       idempotencyKey: await idempotencyKeys.create(`scheduled-submit-bid:${asOfDate}`, { scope: "global" }),
       idempotencyKeyTTL: "35d",
@@ -30,11 +35,13 @@ export async function runScheduledBids(payload: { timestamp: Date }) {
   ).unwrap();
 }
 
-export async function runScheduledOffers(payload: { timestamp: Date }) {
+export async function runScheduledOffers(payload: ScheduleInput) {
+  const preview = readDryRun(payload) ? { dryRun: true } : undefined;
   const asOfDate = scheduledDate(payload.timestamp, [1, 15]);
   logger.log("Scheduled offers", { asOfDate });
   return offerReminder.triggerAndWait(
-    { asOfDate, respectIdempotency: true },
+    { asOfDate, respectIdempotency: true, ...preview },
+    preview ? { maxAttempts: 1 } :
     {
       idempotencyKey: await idempotencyKeys.create(`scheduled-offers:${asOfDate}`, { scope: "global" }),
       idempotencyKeyTTL: "35d",
@@ -43,11 +50,13 @@ export async function runScheduledOffers(payload: { timestamp: Date }) {
   ).unwrap();
 }
 
-export async function runScheduledGroups(payload: { timestamp: Date }) {
+export async function runScheduledGroups(payload: ScheduleInput) {
+  const preview = readDryRun(payload) ? { dryRun: true } : undefined;
   const asOfDate = scheduledDate(payload.timestamp, [1, 15]);
   logger.log("Scheduled group sync", { asOfDate });
   return groupsSync.triggerAndWait(
-    {},
+    preview ?? {},
+    preview ? { maxAttempts: 1 } :
     {
       idempotencyKey: await idempotencyKeys.create(`scheduled-groups-sync:${asOfDate}`, { scope: "global" }),
       idempotencyKeyTTL: "35d",

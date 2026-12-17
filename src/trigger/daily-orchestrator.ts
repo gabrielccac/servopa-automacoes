@@ -1,5 +1,5 @@
 import { logger, schedules, wait } from "@trigger.dev/sdk";
-import { parseAsOfDate } from "../lib/reminders/shared.js";
+import { parseAsOfDate, readDryRun } from "../lib/reminders/shared.js";
 import { getTodayIsoDateInSaoPaulo } from "../lib/supabase/customers.js";
 import { sendExecutionSummary } from "../lib/whatsapp/zapi.js";
 import { birthdayReminder } from "./birthday-reminder.js";
@@ -106,7 +106,7 @@ export const dailyOrchestrator = schedules.task({
   queue: { concurrencyLimit: 1 },
   run: async (payload: unknown) => {
     const input = parseInput(payload);
-    const dryRun = input.dryRun ?? false;
+    const dryRun = readDryRun(payload);
     const asOfDate = parseAsOfDate(input.asOfDate);
     const childPayload = {
       dryRun,

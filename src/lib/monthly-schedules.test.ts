@@ -6,6 +6,26 @@ import { submitBid } from "../trigger/submit-bid.js";
 import { offerReminder } from "../trigger/offer-reminder.js";
 import { groupsSync } from "../trigger/groups-sync.js";
 
+test("monthly previews never reserve live keys or trigger live children", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-01T12:00:00Z") });
+  const keys = t.mock.method(idempotencyKeys, "create", () => { throw new Error("live key"); });
+  const calls: unknown[] = [];
+  const child = (payload: unknown) => ({ unwrap: async () => calls.push(payload) });
+  t.mock.method(groupsSync, "triggerAndWait", child);
+  t.mock.method(offerReminder, "triggerAndWait", child);
+  t.mock.method(submitBid, "triggerAndWait", child);
+  await runScheduledGroups({ timestamp: new Date(), dryRun: true });
+  await runScheduledOffers({ timestamp: new Date(), dryRun: true });
+  t.mock.timers.setTime(new Date("2026-11-06T12:00:00Z").getTime());
+  await runScheduledBids({ timestamp: new Date(), dryRun: true });
+  assert.deepEqual(calls, [
+    { dryRun: true },
+    { asOfDate: "2026-11-01", respectIdempotency: true, dryRun: true },
+    { dtVenc: 8, asOfDate: "2026-11-06", respectIdempotency: true, dryRun: true },
+  ]);
+  assert.equal(keys.mock.callCount(), 0);
+});
+
 test("scheduled group sync discovers all groups on days 1 and 15 and rejects stale runs", async (t) => {
   const keys = t.mock.method(idempotencyKeys, "create", async (key: string) => key);
   const child = t.mock.method(groupsSync, "triggerAndWait", () => ({ unwrap: async () => "fixture-result" }));

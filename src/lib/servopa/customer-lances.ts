@@ -1,10 +1,9 @@
-import { load } from "cheerio";
+import { load, type CheerioAPI } from "cheerio";
 import { HttpClient } from "./http-client.js";
 import {
   activateCustomerContext,
   type ServopaCustomerRef,
 } from "./customer-context.js";
-import { stripTags } from "../parsers.js";
 
 const LANCES_PATH = "/vendas/lances";
 
@@ -46,28 +45,30 @@ function parseOptionValue(value: string): {
   };
 }
 
-function parseContractFromPage(html: string): string | null {
-  const $ = load(html);
-  const infoSpans = $(".current-info-data span").toArray();
+export function confirmLanceContract($: CheerioAPI, expected: string): string {
+  const contracts = new Set<string>();
+  $(".current-info-data span").each((_, element) => {
+    const match = /^contrato\s*:\s*(.*)$/i.exec(cleanText($(element).text()));
+    if (match) contracts.add(match[1]);
+  });
 
-  for (const element of infoSpans) {
-    const text = cleanText($(element).text());
-    const [rawKey, ...rest] = text.split(":");
-    if (cleanText(rawKey).toLowerCase() !== "contrato") {
-      continue;
-    }
-
-    return cleanText(rest.join(":")) || null;
+  // A hidden field can contradict the active session, never prove it on its own.
+  const [rawContrato] = contracts;
+  if (!rawContrato || contracts.size !== 1 || rawContrato !== expected) {
+    throw new Error("Could not confirm customer contract from lances response");
   }
-
-  return null;
+  $("#frm_lance input[name='contrato'], #frm_lance input[name='nr_contrato']").each((_, input) => {
+    if ($(input).attr("value")?.trim() !== expected) {
+      throw new Error("Customer contract mismatch in lances form");
+    }
+  });
+  return rawContrato;
 }
 
-function parseLanceOptions(html: string): {
+function parseLanceOptions($: CheerioAPI): {
   allOptions: CustomerLanceOption[];
   availableOptions: CustomerLanceOption[];
 } {
-  const $ = load(html);
   const allOptions: CustomerLanceOption[] = [];
   const availableOptions: CustomerLanceOption[] = [];
 
@@ -134,18 +135,14 @@ export async function getCustomerLanceOptions(
     throw new Error(`Failed to fetch lances - HTTP ${response.status}`);
   }
 
-  const html = await response.text();
-  const rawContrato = parseContractFromPage(html);
-  const { allOptions, availableOptions } = parseLanceOptions(html);
-
-  if (!rawContrato) {
-    throw new Error("Could not confirm customer contract from lances response");
-  }
+  const $ = load(await response.text());
+  const rawContrato = confirmLanceContract($, customer.nr_contrato);
+  const { allOptions, availableOptions } = parseLanceOptions($);
 
   return {
     ...customer,
     activatedCustomerUrl,
-    customerContextConfirmed: stripTags(rawContrato) === customer.nr_contrato,
+    customerContextConfirmed: true,
     rawContrato,
     allOptions,
     availableOptions,

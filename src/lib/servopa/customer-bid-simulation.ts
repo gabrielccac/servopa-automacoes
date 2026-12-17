@@ -1,4 +1,5 @@
-import { load } from "cheerio";
+import { load, type CheerioAPI } from "cheerio";
+import { confirmLanceContract } from "./customer-lances.js";
 import { HttpClient } from "./http-client.js";
 import {
   activateCustomerContext,
@@ -38,13 +39,12 @@ function cleanText(value: string | null | undefined): string {
   return String(value || "").replace(/\s+/g, " ").trim();
 }
 
-function parseFormById(html = "", formId = "frm_lance"): string {
-  const regex = new RegExp(
-    `<form[^>]*id=["']${formId}["'][^>]*>([\\s\\S]*?)<\\/form>`,
-    "i",
-  );
-  const match = regex.exec(html);
-  return match ? match[0] : "";
+function getLanceForm($: CheerioAPI): string {
+  const form = $("form#frm_lance");
+  if (form.length !== 1) {
+    throw new Error("Could not identify a unique frm_lance");
+  }
+  return $.html(form);
 }
 
 function extractInputs(html = "", includeDisabled = true): Record<string, string> {
@@ -115,8 +115,7 @@ function extractRadioOptions(html = ""): RadioOption[] {
   return options;
 }
 
-function parseCurrentInfo(html: string): BidSimulationCurrentInfo {
-  const $ = load(html);
+function parseCurrentInfo($: CheerioAPI, contrato: string): BidSimulationCurrentInfo {
   const infoSpans = $(".current-info-data span").toArray();
   const values = infoSpans.map((element) => cleanText($(element).text()));
 
@@ -128,7 +127,7 @@ function parseCurrentInfo(html: string): BidSimulationCurrentInfo {
   return {
     grupo: pick("grupo"),
     cota: pick("cota"),
-    contrato: pick("contrato"),
+    contrato,
     name: cleanText($(".current-info .name").first().text()) || null,
     asset_name: cleanText($(".current-info .asset-name").first().text()) || null,
     asset_value: cleanText($(".current-info .asset-value").first().text()) || null,
@@ -304,15 +303,11 @@ export async function simulateCustomerBid(
   }
 
   const lancesHtml = await lancesResp.text();
-  const currentInfo = parseCurrentInfo(lancesHtml);
+  const page = load(lancesHtml);
+  const rawContrato = confirmLanceContract(page, customer.nr_contrato);
+  const currentInfo = parseCurrentInfo(page, rawContrato);
   const eventInfo = parseEventInfo(lancesHtml);
-  const formHtml = parseFormById(lancesHtml, "frm_lance");
-
-  if (!formHtml) {
-    throw new Error(
-      "Could not find frm_lance. Contract may not be selected or session may be expired.",
-    );
-  }
+  const formHtml = getLanceForm(page);
 
   const formInputs = extractInputs(formHtml, true);
   const radioOptions = extractRadioOptions(formHtml);
@@ -334,25 +329,22 @@ export async function simulateCustomerBid(
   }
 
   const simulationHtml = await simulationResp.text();
+  const simulatedPage = load(simulationHtml);
+  const simulatedContract = confirmLanceContract(simulatedPage, rawContrato);
   const simulationEventInfo = parseEventInfo(simulationHtml);
-  const simulatedFormHtml = parseFormById(simulationHtml, "frm_lance");
-  if (!simulatedFormHtml) {
-    throw new Error("Could not find frm_lance after simulation response");
-  }
+  const simulatedFormHtml = getLanceForm(simulatedPage);
 
   const registerPayload = extractInputs(simulatedFormHtml, false);
-  registerPayload.contrato = customer.nr_contrato;
+  registerPayload.contrato = simulatedContract;
   delete registerPayload.valida_protocolo;
   if (!registerPayload.num_protocolo_ant) {
     delete registerPayload.num_protocolo_ant;
   }
 
-  const rawContrato = currentInfo.contrato;
-
   return {
     ...customer,
     activatedCustomerUrl,
-    customerContextConfirmed: rawContrato === customer.nr_contrato,
+    customerContextConfirmed: true,
     rawContrato,
     currentInfo,
     eventInfo: {

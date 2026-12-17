@@ -1,4 +1,5 @@
 import { logger, task } from "@trigger.dev/sdk";
+import { readDryRun } from "../lib/reminders/shared.js";
 import {
   fetchBdProducaoRowsForFidelidadeSync,
   syncBdProducaoFidelidadeFields,
@@ -14,7 +15,7 @@ export const fidelidadeSync = task({
   maxDuration: 900,
   queue: { concurrencyLimit: 1 },
   run: async (payload: FidelidadeSyncPayload = {}) => {
-    if (payload.dryRun) {
+    if (readDryRun(payload)) {
       return {
         workflow: "fidelidade-sync",
         mode: "dry-run",

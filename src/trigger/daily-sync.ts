@@ -2,7 +2,7 @@ import { logger, task } from "@trigger.dev/sdk";
 import { getConfig } from "../lib/config.js";
 import { fetchOrGenerateDownload, getTodayBrtText, parseFileTable } from "../lib/servopa/downloads.js";
 import { HttpClient } from "../lib/servopa/http-client.js";
-import { parseAsOfDate } from "../lib/reminders/shared.js";
+import { parseAsOfDate, readDryRun } from "../lib/reminders/shared.js";
 import {
   syncBdClientesCsv,
   syncBdProducaoCsv,
@@ -23,7 +23,7 @@ export const dailySync = task({
       payload && typeof payload === "object" && !Array.isArray(payload)
         ? (payload as { dryRun?: boolean; asOfDate?: unknown; sendSummary?: boolean })
         : null;
-    const dryRun = input?.dryRun ?? false;
+    const dryRun = readDryRun(payload);
     const sendSummary = input?.sendSummary !== false;
     const asOfDate = parseAsOfDate(input?.asOfDate);
     const syncDate = asOfDate ?? getTodayIsoDateInSaoPaulo();
