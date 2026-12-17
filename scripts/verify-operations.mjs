@@ -43,6 +43,11 @@ try {
   runSql(id, migration);
   runSql(id, migration);
   runSql(id, checks);
+  runSql(id, "create role service_role nologin;");
+  const textMigration = readFileSync(new URL("../sql/007_text_operations.sql", import.meta.url));
+  runSql(id, textMigration);
+  runSql(id, textMigration);
+  runSql(id, readFileSync(new URL("../sql/check_text_operations.sql", import.meta.url)));
   runSql(id, "select servopa_private.enqueue_operation('send','race','outbound','{}');");
   const reserve = () => promisify(execFile)("docker", [
     ...local, "exec", id, "psql", "-XAt", ...connection, "-v", "ON_ERROR_STOP=1",
@@ -51,6 +56,14 @@ try {
   const attempts = await Promise.all([reserve(), reserve(), reserve()]);
   if (attempts.map(r => r.stdout.trim()).sort().join() !== "f,f,t") {
     throw new Error("Reserva concorrente incorreta");
+  }
+  const claim = () => promisify(execFile)("docker", [
+    ...local, "exec", id, "psql", "-XAtq", ...connection, "-v", "ON_ERROR_STOP=1",
+    "-c", "set role service_role; select public.reserve_text_reminder(repeat('c',64)) <> 'reserved';",
+  ]);
+  const claims = await Promise.all([claim(), claim(), claim()]);
+  if (claims.map(r => r.stdout.trim()).sort().join() !== "f,f,t") {
+    throw new Error("Mais de uma reserva para o mesmo lembrete");
   }
   console.log("Operações: migração repetida, transições e reserva única aprovadas.");
 } finally {

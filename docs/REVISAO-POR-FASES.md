@@ -29,7 +29,7 @@ Executar uma tarefa em dev ou mudar asOfDate não equivale a reproduzir um snaps
 
 Para a fase 2A, com Docker local e a imagem postgres:16-alpine instalada, rode
 `npm run verify:operations`. O teste inicia um banco descartável sem portas,
-aplica 006 duas vezes, valida transições, rollback e disputa entre três sessões.
+aplica 006 e 007 duas vezes, valida transições, rollback e disputa entre três sessões.
 Não aponta para o Supabase. As migrações 004 e 005 são independentes desta fila.
 
 A fila privada ainda não tem consumidor em produção. Inserir a intenção junto
@@ -47,6 +47,24 @@ restrito do consumidor, a retenção de dados e a compatibilidade com os logs at
 - [ ] Descrever compatibilidade, pré-requisitos de banco e reversão. Registrar
       lacunas explicitamente e aguardar aprovação.
 
+## Fase 2B: mensagens de texto
+
+Aniversário e contemplação consultam primeiro os logs legados. Com
+`SERVOPA_TEXT_OPERATIONS=true`, cada envio válido exige uma reserva da chave
+original em SHA-256. Dry runs não reservam e não consultam a fila: a seleção
+é uma previsão baseada nos logs, não uma garantia de envio.
+
+Antes de ativar: aplicar 006 e 007 com o mesmo proprietário, verificar permissões
+e aguardar o término das execuções antigas. Não misturar consumidores com e
+sem reserva. Sem a flag, o caminho anterior permanece disponível. Com a flag
+ativa, uma falha na reserva bloqueia o envio; não há fallback automático.
+
+O aceite com ID conclui a operação antes de gravar reminder_logs. Não confirma
+entrega. Se o log falhar, conferir o provedor e reparar o log, sem reenviar.
+Timeout ou resposta sem ID deixam a operação incerta. Falha ao persistir a
+conclusão pode deixá-la reservada. Para reversão, interromper consumidores,
+reconciliar as tentativas e conferir logs antes de desligar a flag.
+
 ## Sequência
 
 | Etapa | Evidência para revisão |
@@ -54,7 +72,9 @@ restrito do consumidor, a retenção de dados e a compatibilidade com os logs at
 | 0. Referência e CI | Separar versão Git, alterações locais e worker ativo. Reproduzir testes sem integrações. |
 | 1A. Segurança de execução | Entradas manuais, lotes e tarefas filhas respeitam dryRun. Contexto divergente impede oferta e lance. |
 | 1B. Integridade | D28+ com referência válida, relatórios incompletos não encerram ciclos, falhas parciais visíveis e protocolos anteriores para revisão. |
-| 2. Operações | Chave única por operação, fila transacional, respostas deduplicadas e reconciliação após resposta incerta. |
+| 2A. Operações | Reserva transacional, deduplicação e reconciliação no PostgreSQL. |
+| 2B. Texto | Integrar aniversário e contemplação, sem ativação automática. |
+| 2C. Demais efeitos | Ofertas e boletos agrupados, cobranças, boas-vindas, segunda via, confirmação de lances e callbacks externos. |
 | 3. Histórico | Reproduzir decisão por snapshot e versão da regra. Comparar contrato, assembleia e elegibilidade. |
 | 4. Organização | Migrar por domínio, comparando planos antes/depois. Manter entradas finas no Trigger. |
 | 5. Diagnóstico | Prévia e explicação de inclusão/exclusão por contrato para todos os fluxos. |
