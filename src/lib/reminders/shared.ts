@@ -64,66 +64,52 @@ export function isCustomerWithKeys(value: unknown, keys: string[]): boolean {
   return keys.every((key) => key in record);
 }
 
+export function readDryRun(payload: unknown, fallback = false): boolean {
+  if (payload === undefined) return fallback;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("Expected a task payload object");
+  }
+  const { dryRun } = payload as { dryRun?: unknown };
+  if (dryRun === undefined) return fallback;
+  if (typeof dryRun !== "boolean") throw new Error("dryRun must be a boolean");
+  return dryRun;
+}
+
 export function parseReminderPayload<TCustomer>(
   payload: ReminderTaskInput<TCustomer>,
   requiredCustomerKeys: string[],
 ): ParsedReminderPayload<TCustomer> {
-  if (!payload) {
-    return {
-      customers: null,
-      dryRun: false,
-      respectIdempotency: false,
-      asOfDate: null,
-      sendSummary: true,
-    };
+  if (payload !== undefined && (!payload || typeof payload !== "object")) {
+    throw new Error("Invalid reminder payload");
+  }
+  const wrapper = (Array.isArray(payload) ? {} : payload ?? {}) as ReminderPayload<TCustomer>;
+  const direct = requiredCustomerKeys.some(key => Object.hasOwn(wrapper, key));
+  const single = Object.hasOwn(wrapper, "customer");
+  const batch = Object.hasOwn(wrapper, "customers");
+  if (Number(single) + Number(batch) + Number(direct) > 1) {
+    throw new Error("Ambiguous customer selection");
   }
 
-  if (Array.isArray(payload)) {
-    return {
-      customers: payload,
-      dryRun: false,
-      respectIdempotency: false,
-      asOfDate: null,
-      sendSummary: true,
-    };
+  const customers = Array.isArray(payload) ? payload
+    : direct ? [payload as TCustomer]
+    : single ? [wrapper.customer as TCustomer]
+    : batch ? wrapper.customers
+    : null;
+  if (batch && !Array.isArray(customers)) throw new Error("Invalid customer selection");
+  if (customers?.some(row => !isCustomerWithKeys(row, requiredCustomerKeys))) {
+    throw new Error("Invalid or incomplete customer selection");
   }
 
-  if (isCustomerWithKeys(payload, requiredCustomerKeys)) {
-    return {
-      customers: [payload as TCustomer],
-      dryRun: false,
-      respectIdempotency: false,
-      asOfDate: null,
-      sendSummary: true,
-    };
+  const dryRun = readDryRun(wrapper, customers !== null);
+  for (const row of customers ?? []) {
+    if (row !== wrapper && readDryRun(row) && !dryRun) {
+      throw new Error("Customer dryRun conflicts with live batch");
+    }
   }
-
-  const wrapper = payload as ReminderPayload<TCustomer>;
-
-  if (wrapper.customer) {
-    return {
-      customers: [wrapper.customer],
-      dryRun: Boolean(wrapper.dryRun),
-      respectIdempotency: Boolean(wrapper.respectIdempotency),
-      asOfDate: parseAsOfDate(wrapper.asOfDate),
-      sendSummary: wrapper.sendSummary !== false,
-    };
-  }
-
-  if (Array.isArray(wrapper.customers)) {
-    return {
-      customers: wrapper.customers,
-      dryRun: Boolean(wrapper.dryRun),
-      respectIdempotency: Boolean(wrapper.respectIdempotency),
-      asOfDate: parseAsOfDate(wrapper.asOfDate),
-      sendSummary: wrapper.sendSummary !== false,
-    };
-  }
-
   return {
-    customers: null,
-    dryRun: Boolean(wrapper.dryRun),
-    respectIdempotency: Boolean(wrapper.respectIdempotency),
+    customers: customers ?? null,
+    dryRun,
+    respectIdempotency: (!dryRun && customers !== null) || wrapper.respectIdempotency === true,
     asOfDate: parseAsOfDate(wrapper.asOfDate),
     sendSummary: wrapper.sendSummary !== false,
   };

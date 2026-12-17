@@ -160,15 +160,25 @@ test("parseSemicolonCsv unescapes doubled quotes", () => {
   assert.equal(rows[0]?.OBS, 'disse "oi"');
 });
 
-test("parseReminderPayload only treats direct customer payloads as valid when all required keys exist", () => {
-  const parsed = parseReminderPayload(
-    { nr_contrato: "123" } as { nr_contrato: string; cd_whatsapp?: string },
-    ["nr_contrato", "cd_whatsapp"],
-  );
+test("invalid manual targets never fall back to the entire database", () => {
+  for (const input of [{ nr_contrato: "123" }, { customers: null }, { customer: {} }, [null]]) {
+    assert.throws(() => parseReminderPayload<unknown>(input, ["nr_contrato", "cd_whatsapp"]), /selection/);
+  }
+});
 
-  assert.equal(parsed.customers, null);
-  assert.equal(parsed.dryRun, false);
-  assert.equal(parsed.respectIdempotency, false);
+test("manual targets default to preview and cannot silently override dryRun", () => {
+  const parse = (input: unknown) => parseReminderPayload<unknown>(input, ["nr_contrato"]);
+  const customer = { nr_contrato: "123" };
+  for (const input of [customer, [customer], { customer }, { customers: [customer] }]) {
+    assert.equal(parse(input).dryRun, true);
+  }
+  assert.equal(parse({ ...customer, dryRun: true, asOfDate: "2026-07-28" }).asOfDate, "2026-07-28");
+  assert.throws(() => parse({ customer: { ...customer, dryRun: true }, dryRun: false }), /conflicts/);
+  assert.throws(() => parse({ dryRun: "false" }), /boolean/);
+  const live = parse({ customers: [customer], dryRun: false });
+  assert.equal(live.dryRun, false);
+  assert.equal(live.respectIdempotency, true);
+  assert.equal(parse({}).dryRun, false);
 });
 
 test("parseReminderPayload reads wrapper flags and customer arrays", () => {
