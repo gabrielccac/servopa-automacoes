@@ -52,6 +52,10 @@ try {
   runSql(id, effects);
   runSql(id, effects);
   runSql(id, readFileSync(new URL("../sql/check_effects.sql", import.meta.url)));
+  const reply = readFileSync(new URL("../sql/009_offer_reply.sql", import.meta.url));
+  runSql(id, reply);
+  runSql(id, reply);
+  runSql(id, readFileSync(new URL("../sql/check_offer_reply.sql", import.meta.url)));
   runSql(id, "select servopa_private.enqueue_operation('send','race','outbound','{}');");
   const reserve = () => promisify(execFile)("docker", [
     ...local, "exec", id, "psql", "-XAt", ...connection, "-v", "ON_ERROR_STOP=1",
