@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { getNextOfferStep, offerPrecheck } from "./reminders/offer-policy.js";
-import { resolveReminderStage } from "../trigger/overdue-payment-reminder.js";
+import { resolveReminderStage } from "./reminders/overdue-policy.js";
 
 const rules = { offer: "group-hierarchy-v2", overdue: "cycle-d1-d7-d14-repeat14-v1" };
 

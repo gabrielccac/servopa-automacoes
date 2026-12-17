@@ -6,7 +6,16 @@
       "nr_cota": "1000.01-1",
       "nr_grupo": "1000",
       "tp_lance": "FIXO",
-      "pct_lance": 30
+      "pct_lance": 30,
+      "dt_venc": 8,
+      "availableOptions": [{"lance_type":"FIXO","pct_lance":30}]
+    },
+    {
+      "nr_contrato": "FIXTURE-BID-2",
+      "dt_venc": 8,
+      "tp_lance": "FIDELIDADE",
+      "pct_lance": 15,
+      "availableOptions": [{"lance_type":"FIXO","pct_lance":15}]
     }
   ]
 }

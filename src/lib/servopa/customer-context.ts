@@ -11,6 +11,24 @@ export interface ServopaCustomerRef {
   nr_contrato: string;
 }
 
+export function toCustomerRef(customer: {
+  nr_grupo: string | null;
+  nr_cota: string | null;
+  nr_contrato: string | null;
+}): ServopaCustomerRef {
+  const grupo = String(customer.nr_grupo || "").trim();
+  const cota = String(customer.nr_cota || "").trim();
+  const nrContrato = String(customer.nr_contrato || "").trim();
+  const [plano, digito] = cota.split("-");
+
+  return {
+    grupo,
+    plano: String(plano || "").trim(),
+    digito: String(digito || "").trim(),
+    nr_contrato: nrContrato,
+  };
+}
+
 export interface CustomerDueDateResult extends ServopaCustomerRef {
   activatedCustomerUrl: string;
   rawContrato: string | null;

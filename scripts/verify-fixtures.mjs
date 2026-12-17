@@ -14,8 +14,10 @@ function preview(workflow, date) {
 
 const bid = preview("bid", "2026-07-28");
 assert.equal(bid.requestedDtVenc, 8);
-assert.equal(bid.fetchedCount, 1);
-console.log("Lances: entrada válida, dia 8 (sem testar elegibilidade ou registro).");
+assert.equal(bid.fetchedCount, 2);
+assert.equal(bid.selectedCount, 1);
+assert.deepEqual(bid.planned.map(row => row.reason), ["matched", "requested_option_not_available"]);
+console.log("Lances: FIXO 30 aceito; FIXO 15 não corresponde a FIDELIDADE 15. Sem registro.");
 
 for (const [date, expected] of [
   ["2026-07-28", [1, 7, null]],
