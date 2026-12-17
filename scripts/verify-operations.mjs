@@ -40,6 +40,17 @@ const id = execFileSync("docker", [
 
 try {
   await waitForPostgres(id);
+  const payments = readFileSync(new URL("../sql/005_historico_parcelas_pagas.sql", import.meta.url));
+  runSql(id, payments);
+  runSql(id, payments);
+  runSql(id, `do $$
+    begin
+      insert into public.historico_parcelas_pagas(nr_contrato,nr_parcela,ds_tipo,dt_pagamento)
+      values ('A',1,'test','2026-01-01'),('A',1,'test','2026-01-02'),
+             ('A',1,'test',null),('A',1,'test',null)
+      on conflict(nr_contrato,nr_parcela,ds_tipo,dt_pagamento) do nothing;
+      assert (select count(*) from public.historico_parcelas_pagas) = 3;
+    end $$;`);
   runSql(id, migration);
   runSql(id, migration);
   runSql(id, checks);
