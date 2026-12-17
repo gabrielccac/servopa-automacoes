@@ -27,6 +27,19 @@ Executar uma tarefa em dev ou mudar asOfDate não equivale a reproduzir um snaps
 
 ## Critérios de passagem
 
+Para a fase 2A, com Docker local e a imagem postgres:16-alpine instalada, rode
+`npm run verify:operations`. O teste inicia um banco descartável sem portas,
+aplica 006 duas vezes, valida transições, rollback e disputa entre três sessões.
+Não aponta para o Supabase. As migrações 004 e 005 são independentes desta fila.
+
+A fila privada ainda não tem consumidor em produção. Inserir a intenção junto
+com a mudança de negócio em uma transação, sem tokens de acesso ou URLs no payload.
+Só o dono da reserva confirmada pode tentar o efeito. Sem resposta, marcar
+como incerto. Se o processo morrer, investigar a reserva antes de qualquer
+liberação. Reconciliar apenas com evidência do provedor. Nunca apagar histórico
+ou liberar uma reserva apenas pela idade. Antes de ativar, validar o acesso
+restrito do consumidor, a retenção de dados e a compatibilidade com os logs atuais.
+
 - [ ] PR limitado à fase, revisão independente e CI verde sobre a árvore do PR.
 - [ ] Registrar cenários, data, resultado esperado e observado, inclusive exclusões.
 - [ ] Para regras alteradas, cobrir repetição, erro parcial e tentativas de efeito

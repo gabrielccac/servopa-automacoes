@@ -19,3 +19,5 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run verify:offline
+      - run: docker pull postgres:16-alpine
+      - run: npm run verify:operations
