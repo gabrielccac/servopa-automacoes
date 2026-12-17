@@ -111,6 +111,7 @@ export class HttpClient {
   }
 
   async login(): Promise<void> {
+    const started = Date.now();
     const emulation: CustomEmulationOptions = {
       headers: {
         "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6",
@@ -135,6 +136,7 @@ export class HttpClient {
     const maxAttempts = this.options.loginMaxAttempts ?? (this.options.browser ? LOGIN_MAX_ATTEMPTS : profiles.length);
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       const browser = profiles[(attempt - 1) % profiles.length];
+      let stage = "session";
       try {
         await this.close();
         this.session = await createSession({
@@ -151,6 +153,7 @@ export class HttpClient {
             : {}),
         });
 
+        stage = "login-page";
         const initResp = await this.session.fetch(LOGIN_URL);
         if (!initResp.ok) {
           throw new Error(`Login init failed — HTTP ${initResp.status}`);
@@ -165,6 +168,7 @@ export class HttpClient {
           btn_representante: "",
         };
 
+        stage = "login-submit";
         const loginResp = await this.session.fetch(LOGIN_URL, {
           method: "POST",
           headers: {
@@ -181,18 +185,21 @@ export class HttpClient {
         if (!loginResp.url.includes("/dashboard")) {
           throw new Error("Login failed — not redirected to dashboard");
         }
-
+        console.info("Servopa login completed", { attempt, elapsedMs: Date.now() - started });
         return;
       } catch (error) {
         lastError = error;
         await this.close().catch(() => undefined);
 
         if (attempt === maxAttempts || !shouldRetryRequest(error)) {
+          console.warn("Servopa login failed", { stage, attempt, elapsedMs: Date.now() - started, status: getHttpStatus(error) });
           throw error;
         }
 
         const delayMs = RETRY_DELAYS_MS[attempt - 1] ?? RETRY_DELAYS_MS.at(-1)!;
         console.warn(`Servopa login attempt ${attempt} failed; retrying in ${delayMs}ms`, {
+          stage,
+          elapsedMs: Date.now() - started,
           status: getHttpStatus(error),
           browser,
         });
