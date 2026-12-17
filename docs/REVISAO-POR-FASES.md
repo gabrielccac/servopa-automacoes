@@ -14,7 +14,8 @@ Com Node 22.23.5 ou 24 atualizado e dependências instaladas, rode
 usa a rede; a verificação não requer credenciais. O comando executa:
 
 1. TypeScript estrito, testes recursivos de src e testes de configuração.
-2. Entrada de lance fictícia com vencimento 8. Não comprova disponibilidade,
+2. Duas entradas fictícias com vencimento 8. FIXO 30% encontra a opção exata;
+   FIDELIDADE 15% não aceita FIXO 15%. Não comprova disponibilidade no portal,
    simulação, aprovação gerencial nem registro.
 3. Seleção de atraso D1/D7, D14, D28 e D42 e exemplos fora da janela.
    Não exercita persistência nem valida a coluna de data do log.
@@ -29,7 +30,7 @@ Executar uma tarefa em dev ou mudar asOfDate não equivale a reproduzir um snaps
 
 Para a fase 2A, com Docker local e a imagem postgres:16-alpine instalada, rode
 `npm run verify:operations`. O teste inicia um banco descartável sem portas,
-aplica 006 e 007 duas vezes, valida transições, rollback e disputa entre três sessões.
+aplica 005 a 009 duas vezes, valida pagamentos, respostas, transições, rollback e disputa entre três sessões.
 Não aponta para o Supabase. As migrações 004 e 005 são independentes desta fila.
 
 A fila privada ainda não tem consumidor em produção. Inserir a intenção junto
@@ -79,6 +80,25 @@ deles recebe a mensagem nessa tentativa. Investigar o conjunto antes de tentar
 outro agrupamento. Para conciliar, comparar o SHA-256 da chave do log com
 operation_key e verificar o protocolo ou ID real no provedor. Uma reserva
 incerta não significa rejeição. Não fazer nova tentativa sem essa verificação.
+
+## Fases 3 e 4: histórico e organização
+
+Consulte [Histórico](HISTORICO.md) para capturar e reproduzir decisões.
+O comando `npm run history -- replay exemplo-v1.json` usa o arquivo em exports/.
+Para respostas de oferta, siga [Resposta à oferta](RESPOSTA-OFERTA.md).
+
+Em oferta, pagamentos, cobrança e envio de lances, procure primeiro:
+
+- `src/trigger`: ID da tarefa, concorrência, duração e tentativas.
+- `src/workflows`: ordem das consultas, validações e efeitos de cada execução.
+- `src/lib/reminders`: regras de seleção reutilizadas nas prévias.
+- `src/lib/servopa/customer-context.ts`: conversão de grupo, cota e contrato.
+  A cobrança usa outro formato, com o grupo embutido na cota.
+
+Ao mudar um seletor, confira o diff do snapshot e os cenários de fronteira.
+As tarefas menores ainda podem conter a execução diretamente em src/trigger.
+As rotinas de HTTP preservam tentativas limitadas para 403 explícito.
+Um timeout de registro não é uma recusa: não repetir sem conferir o protocolo.
 
 ## Sequência
 

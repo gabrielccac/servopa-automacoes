@@ -9,10 +9,10 @@ import {
   sendReminderMessage,
 } from "./reminders/shared.js";
 import { getBirthdayReminderIdentity } from "../trigger/birthday-reminder.js";
-import { resolveReminderStage } from "../trigger/overdue-payment-reminder.js";
+import { resolveReminderStage } from "./reminders/overdue-policy.js";
 import { getNextOfferStep } from "../trigger/offer-reminder.js";
 import { buildOfferReminderIdempotencyKey } from "./idempotency.js";
-import { normalizeRequestedDtVenc } from "../trigger/submit-bid.js";
+import { normalizeRequestedDtVenc } from "./reminders/bid-policy.js";
 import { getCustomerLanceOptions } from "./servopa/customer-lances.js";
 import { getCustomerPaymentInfo, refreshCustomerPaymentLinks } from "./servopa/customer-payment-info.js";
 import type { HttpClient } from "./servopa/http-client.js";

@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseAsOfDate } from "../src/lib/reminders/shared.js";
-import { resolveReminderStage } from "../src/trigger/overdue-payment-reminder.js";
-import { normalizeRequestedDtVenc } from "../src/trigger/submit-bid.js";
+import { resolveReminderStage } from "../src/lib/reminders/overdue-policy.js";
+import { findMatchingOption, normalizeBidType, normalizeRequestedDtVenc } from "../src/lib/reminders/bid-policy.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -93,13 +93,24 @@ async function main(): Promise<void> {
       throw new Error("dtVenc must be a valid day of month between 1 and 31");
     }
 
+    const planned = customers.map(row => {
+      const type = normalizeBidType(String(row.tp_lance ?? ""));
+      const pct = row.pct_lance;
+      const reason = row.dt_cancelamento ? "inactive_customer"
+        : requestedDtVenc !== null && row.dt_venc !== requestedDtVenc ? "due_day_mismatch"
+        : !type || typeof pct !== "number" ? "invalid_requested_bid"
+        : !Array.isArray(row.availableOptions) ? "availability_unknown"
+        : findMatchingOption(row.availableOptions, type, pct) ? "matched" : "requested_option_not_available";
+      return { contract: row.nr_contrato, reason };
+    });
     console.log(JSON.stringify({
       workflow,
       mode: "fixture-dry-run",
       asOfDate,
       fetchedCount: customers.length,
       requestedDtVenc,
-      selectedCount: customers.length,
+      planned,
+      selectedCount: planned.filter(row => row.reason === "matched").length,
       sideEffects: sideEffects(),
     }, null, 2));
     return;
