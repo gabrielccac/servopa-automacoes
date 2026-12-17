@@ -562,6 +562,17 @@ export async function syncDisponivelParaVenderCsv(
   };
 }
 
+export function planOverdueClosures<T extends { nr_contrato: string }>(
+  active: T[], current: Set<string>,
+): T[] {
+  const missing = active.filter(row => !current.has(row.nr_contrato));
+  // A truncated PDF may still contain individually valid rows.
+  if (!current.size || (missing.length >= 2 && missing.length * 2 > active.length)) {
+    throw new Error(`Review overdue report before closing ${missing.length}/${active.length} cycles`);
+  }
+  return missing;
+}
+
 export async function syncInadimplentesPdf(
   pdfBuffer: Buffer,
   todayIsoDate: string,
@@ -583,6 +594,7 @@ export async function syncInadimplentesPdf(
   );
 
   const currentContracts = new Set(parsedRows.map((row) => row.nr_contrato));
+  const rowsToClose = planOverdueClosures(activeRows, currentContracts);
   const rowsToInsert: Array<
     InadimplenteDbRow & {
       dt_primeira_ocorrencia: string;
@@ -659,7 +671,6 @@ export async function syncInadimplentesPdf(
     }
   }
 
-  const rowsToClose = activeRows.filter((row) => !currentContracts.has(row.nr_contrato));
   const idsToClose = rowsToClose.map((row) => row.id);
 
   for (const chunk of chunkArray(idsToClose)) {

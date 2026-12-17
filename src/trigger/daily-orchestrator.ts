@@ -61,6 +61,10 @@ function formatReminderSummary(
   return `${label}: ${details.join(", ")}.`;
 }
 
+export function canRunOverdue(syncOutput: unknown, dryRun: boolean): boolean {
+  return dryRun || asRecord(asRecord(asRecord(syncOutput).sync).inadimplentes).synced === true;
+}
+
 export function buildDailyExecutionSummary(input: {
   date: string;
   sync: unknown;
@@ -82,7 +86,9 @@ export function buildDailyExecutionSummary(input: {
   return [
     `Resumo diário — ${input.date}.`,
     `Extração: bd_producao ${getNumber(bdProducao, "rowCount")}, bd_clientes ${getNumber(bdClientes, "rowCount")}, assembleias ${getNumber(assembleias, "rowCount")}, disponível para vender ${getNumber(disponivel, "rowCount")} linhas.`,
-    `Inadimplentes sincronizados: ${getNumber(inadimplentes, "rowCount")} linhas (${getNumber(inadimplentes, "insertedCount")} novas, ${getNumber(inadimplentes, "updatedCount")} atualizadas, ${getNumber(inadimplentes, "closedCount")} encerradas).`,
+    inadimplentes.synced === false
+      ? "Cobranças bloqueadas: revisar relatório de inadimplência e sincronização."
+      : `Inadimplentes sincronizados: ${getNumber(inadimplentes, "rowCount")} linhas (${getNumber(inadimplentes, "insertedCount")} novas, ${getNumber(inadimplentes, "updatedCount")} atualizadas, ${getNumber(inadimplentes, "closedCount")} encerradas).`,
     `Fidelidade: ${getNumber(fidelidade, "updatedTrueCount")} true, ${getNumber(fidelidade, "updatedFalseCount")} false.`,
     `Clientes ativos: ${getNumber(active, "verifiedActiveCount")} verificados, ${getNumber(active, "customersToActivateCount")} ativados, ${getNumber(active, "customersToInactivateCount")} inativados.`,
     formatReminderSummary("Aniversários", input.birthday),
@@ -135,10 +141,11 @@ export const dailyOrchestrator = schedules.task({
       logger.error("payment-reminder failed", { error });
     }
 
-    const activeVerificationOutput = await verifyActiveCustomers
-      .triggerAndWait(childPayload)
-      .unwrap();
-    logger.log("Active-customer verification completed");
+    const verification = await verifyActiveCustomers.triggerAndWait(childPayload);
+    const activeVerificationOutput = verification.ok ? verification.output : null;
+    if (!verification.ok) {
+      reminderResults.push({ workflow: "verify-active-customers", status: "failed", error: String(verification.error) });
+    }
 
     const reminders = [
       ["birthday-reminder", birthdayReminder],
@@ -157,11 +164,14 @@ export const dailyOrchestrator = schedules.task({
       }
     }
 
-    if (!dryRun && !asOfDate) {
+    const overdueEnabled = canRunOverdue(syncOutput, dryRun);
+    if (overdueEnabled && !dryRun && !asOfDate) {
       await wait.until({ date: getNoonInSaoPaulo(getTodayIsoDateInSaoPaulo()) });
     }
 
-    const overdueResult = await overduePaymentReminder.triggerAndWait(childPayload);
+    const overdueResult = overdueEnabled
+      ? await overduePaymentReminder.triggerAndWait(childPayload)
+      : { ok: false as const, error: "Overdue sync not confirmed" };
     let overdueOutput: unknown = null;
     if (overdueResult.ok) {
       overdueOutput = overdueResult.output;
@@ -180,7 +190,7 @@ export const dailyOrchestrator = schedules.task({
     const resultByWorkflow = new Map(
       reminderResults.map((result) => [result.workflow, result]),
     );
-    const summary = buildDailyExecutionSummary({
+    let summary = buildDailyExecutionSummary({
       date: asOfDate ?? getTodayIsoDateInSaoPaulo(),
       sync: syncOutput,
       activeVerification: activeVerificationOutput,
@@ -190,6 +200,10 @@ export const dailyOrchestrator = schedules.task({
       overdue: overdueOutput,
     });
 
+    const failedReminders = reminderResults.filter((result) => result.status === "failed");
+    if (failedReminders.length) {
+      summary += "\nFalhas ou bloqueios: " + failedReminders.map(result => result.workflow).join(", ");
+    }
     let summarySent = false;
     let summaryError: string | undefined;
     if (!dryRun) {
@@ -202,7 +216,6 @@ export const dailyOrchestrator = schedules.task({
       }
     }
 
-    const failedReminders = reminderResults.filter((result) => result.status === "failed");
     if (failedReminders.length > 0) {
       throw new Error(
         `Daily orchestration completed with failed reminders: ${failedReminders
