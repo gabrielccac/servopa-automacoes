@@ -134,6 +134,7 @@ function diffDays(startIsoDate: string | null, endIsoDate: string): number | nul
   const startDate = parseIsoDateOnly(startIsoDate);
   const endDate = parseIsoDateOnly(endIsoDate);
   if (!startDate || !endDate) return null;
+  if (startDate.toISOString().slice(0, 10) !== startIsoDate) return null;
 
   const diffMs = endDate.getTime() - startDate.getTime();
   const diffDays = Math.floor(diffMs / 86400000);
@@ -184,14 +185,22 @@ export function resolveReminderStage(
   return null;
 }
 
-function getReminderLogReference(
+export function getOverdueLogIdentity(
   customer: OverduePaymentRecord,
   stage: OverdueReminderStage,
-): string {
+) {
   const firstOccurrence = String(customer.dt_primeira_ocorrencia || "").trim();
-  return stage.label === "day_14_repeat"
+  const keyReference = stage.label === "day_14_repeat"
     ? `${firstOccurrence}:day-${stage.overdueDay}`
     : firstOccurrence;
+  return {
+    referenceDate: firstOccurrence,
+    idempotencyKey: buildDateScopedReminderIdempotencyKey(
+      stage.reminderType,
+      customer.nr_contrato,
+      keyReference,
+    ),
+  };
 }
 
 function parseCustomerRef(record: OverduePaymentRecord): ServopaCustomerRef {
@@ -383,22 +392,14 @@ export const overduePaymentReminder = task({
       shouldApplyReminderLogFilter || shouldPersistReminderLogs
         ? await fetchReminderLogs({
             idempotencyKeys: stageEligibleRecords.map(({ customer, stage }) =>
-              buildDateScopedReminderIdempotencyKey(
-                stage.reminderType,
-                customer.nr_contrato,
-                getReminderLogReference(customer, stage),
-              ),
+              getOverdueLogIdentity(customer, stage).idempotencyKey,
             ),
           })
         : [];
     const existingLogsByKey = new Map(existingLogs.map((log) => [log.idempotency_key, log]));
     const selectedRecords = shouldApplyReminderLogFilter
       ? stageEligibleRecords.filter(({ customer, stage }) => {
-          const idempotencyKey = buildDateScopedReminderIdempotencyKey(
-            stage.reminderType,
-            customer.nr_contrato,
-            getReminderLogReference(customer, stage),
-          );
+          const { idempotencyKey } = getOverdueLogIdentity(customer, stage);
           return !isTerminalReminderLogStatus(existingLogsByKey.get(idempotencyKey)?.status);
         })
       : stageEligibleRecords;
@@ -424,11 +425,7 @@ export const overduePaymentReminder = task({
       }
 
       for (const [index, entry] of selectedRecords.entries()) {
-        const idempotencyKey = buildDateScopedReminderIdempotencyKey(
-          entry.stage.reminderType,
-          entry.customer.nr_contrato,
-          getReminderLogReference(entry.customer, entry.stage),
-        );
+        const { idempotencyKey, referenceDate } = getOverdueLogIdentity(entry.customer, entry.stage);
         let reminderMessage: string | null = null;
 
         try {
@@ -452,7 +449,7 @@ export const overduePaymentReminder = task({
                 nm_consorciado: entry.customer.nm_consorciado,
                 cd_whatsapp: entry.customer.cd_whatsapp,
                 reminder_type: entry.stage.reminderType,
-                reference_date: getReminderLogReference(entry.customer, entry.stage),
+                reference_date: referenceDate,
                 status: "skipped",
                 message_body: null,
                 last_error: null,
@@ -483,7 +480,7 @@ export const overduePaymentReminder = task({
                   nm_consorciado: entry.customer.nm_consorciado,
                   cd_whatsapp: entry.customer.cd_whatsapp,
                   reminder_type: entry.stage.reminderType,
-                  reference_date: getReminderLogReference(entry.customer, entry.stage),
+                  reference_date: referenceDate,
                   status: "skipped",
                   message_body: reminderMessage,
                   last_error: null,
@@ -528,7 +525,7 @@ export const overduePaymentReminder = task({
                   nm_consorciado: entry.customer.nm_consorciado,
                   cd_whatsapp: entry.customer.cd_whatsapp,
                   reminder_type: entry.stage.reminderType,
-                  reference_date: getReminderLogReference(entry.customer, entry.stage),
+                  reference_date: referenceDate,
                   status: "sent",
                   message_body: reminderMessage,
                   external_message_id: getSendResponseExternalId(sendResponse),
@@ -554,7 +551,7 @@ export const overduePaymentReminder = task({
               nm_consorciado: entry.customer.nm_consorciado,
               cd_whatsapp: entry.customer.cd_whatsapp,
               reminder_type: entry.stage.reminderType,
-              reference_date: getReminderLogReference(entry.customer, entry.stage),
+              reference_date: referenceDate,
               status: "failed",
               message_body: reminderMessage,
               external_message_id: null,

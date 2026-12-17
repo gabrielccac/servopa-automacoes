@@ -33,14 +33,41 @@ export interface UpsertBidLogInput {
   last_error?: string | null;
 }
 
-export async function fetchSubmittedBidLogsForReferenceMonth(
+export const PREVIOUS_PROTOCOL_ERROR =
+  "Protocolo anterior informado pela Servopa. Reenvio bloqueado para revisão manual.";
+
+export function indicatesPreviousProtocol(error: string | null): boolean {
+  return /\b(?:protocolo\s+(?:do\s+lance\s+)?anterior|num_protocolo_ant)\b/i.test(error ?? "");
+}
+
+export function prepareBidRegistration(payload: Record<string, string>) {
+  const { num_protocolo_ant, ...registration } = payload;
+  const protocol = String(num_protocolo_ant ?? "").trim();
+  return protocol && !/^0+$/.test(protocol) ? null : registration;
+}
+
+type MonthlyBidLog = Pick<BidLogRow, "nr_contrato" | "status" | "last_error">;
+
+export function classifyMonthlyBidLogs(rows: MonthlyBidLog[]) {
+  const submitted = new Set<string>();
+  const manualReview = new Set<string>();
+  for (const row of rows) {
+    const contract = String(row.nr_contrato).trim();
+    if (row.status === "submitted") submitted.add(contract);
+    if (indicatesPreviousProtocol(row.last_error)) manualReview.add(contract);
+  }
+  return { submitted, manualReview };
+}
+
+export async function fetchBidBlocksForReferenceMonth(
   referenceMonth: string,
-): Promise<BidLogRow[]> {
-  return supabaseRestGetAll<BidLogRow>(
-    `/rest/v1/lances_submetidos?select=*&reference_month=eq.${encodeURIComponent(
+) {
+  const rows = await supabaseRestGetAll<MonthlyBidLog>(
+    `/rest/v1/lances_submetidos?select=nr_contrato,status,last_error&reference_month=eq.${encodeURIComponent(
       referenceMonth,
-    )}&status=eq.submitted`,
+    )}`,
   );
+  return classifyMonthlyBidLogs(rows);
 }
 
 export async function upsertBidLog(input: UpsertBidLogInput): Promise<BidLogRow | null> {

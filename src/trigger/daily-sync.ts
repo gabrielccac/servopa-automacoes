@@ -47,23 +47,17 @@ export const dailySync = task({
       await client.login();
       logger.log("Logged in to Servopa");
 
-      logger.log("Fetching inadimplentes report list");
-      const inadimplentesResp = await client.get("/vendas/relatorios-inadimplentes");
-      if (!inadimplentesResp.ok) {
-        throw new Error(`Failed to fetch inadimplentes - HTTP ${inadimplentesResp.status}`);
+      // Revenue and customer reports do not depend on the overdue PDF.
+      let latestFile: ReturnType<typeof parseFileTable>[number] | undefined;
+      try {
+        const response = await client.get("/vendas/relatorios-inadimplentes");
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        latestFile = parseFileTable(await response.text())
+          .filter(file => file.fileDate.startsWith(getTodayBrtText()))
+          .sort((a, b) => b.fileDate.localeCompare(a.fileDate))[0];
+      } catch {
+        logger.error("Overdue report listing unavailable");
       }
-
-      const inadimplentesHtml = await inadimplentesResp.text();
-      const inadimplentesFiles = parseFileTable(inadimplentesHtml);
-      if (inadimplentesFiles.length === 0) {
-        logger.log("No inadimplentes files found");
-        return { files: [] };
-      }
-
-      logger.log("Found inadimplentes files", {
-        count: inadimplentesFiles.length,
-        latest: inadimplentesFiles[0].fileName,
-      });
 
       logger.log("Fetching diversos file list");
       const diversosResp = await client.get("/vendas/diversos");
@@ -108,11 +102,10 @@ export const dailySync = task({
       });
       logger.log("BD_CLIENTES ready", { file: clientesDownload.fileName });
 
-      const latestFile = inadimplentesFiles[0];
-      const files = [latestFile, ...diversosFiles, productionDownload, clientesDownload];
+      const files = [...(latestFile ? [latestFile] : []), ...diversosFiles, productionDownload, clientesDownload];
 
       logger.log("Starting file sync", {
-        inadimplentes: latestFile.fileName,
+        inadimplentes: latestFile?.fileName ?? "missing",
         bdProducao: productionDownload.fileName,
         bdClientes: clientesDownload.fileName,
         assembleias: assembleiasFile?.fileName ?? "not found",
@@ -189,25 +182,22 @@ export const dailySync = task({
         logger.log("Skipping disponivel_para_vender - file not found");
       }
 
-      logger.log("Downloading inadimplentes PDF");
-      const inadimplentesUrl = new URL(latestFile.fileUrl);
-      const inadimplentesPdfBuffer = await client.getBuffer(
-        inadimplentesUrl.pathname + inadimplentesUrl.search,
-      );
-      logger.log("Syncing inadimplentes", {
-        file: latestFile.fileName,
-        sizeKb: Math.round(inadimplentesPdfBuffer.length / 1024),
-      });
-      const inadimplentesSync = await syncInadimplentesPdf(
-        inadimplentesPdfBuffer,
-        syncDate,
-      );
-      logger.log("Synced inadimplentes", {
-        rowCount: inadimplentesSync.rowCount,
-        inserted: inadimplentesSync.insertedCount,
-        updated: inadimplentesSync.updatedCount,
-        closed: inadimplentesSync.closedCount,
-      });
+      let inadimplentesSync: Awaited<ReturnType<typeof syncInadimplentesPdf>> | null = null;
+      if (latestFile) {
+        try {
+          const url = new URL(latestFile.fileUrl);
+          const pdf = await client.getBuffer(url.pathname + url.search);
+          inadimplentesSync = await syncInadimplentesPdf(pdf, syncDate);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "";
+          logger.error("Overdue sync blocked", {
+            reason: /^(Review overdue report|No identifiable quotas|Incomplete or ambiguous overdue)/.test(message)
+              ? message : "Download, extraction or persistence failed",
+          });
+        }
+      } else {
+        logger.error("No current overdue report");
+      }
 
       await client.logout();
       logger.log("Logged out from Servopa");
@@ -238,7 +228,9 @@ export const dailySync = task({
           disponivelParaVenderSync
             ? `disponivel_para_vender: ${disponivelParaVenderSync.rowCount} linhas.`
             : "disponivel_para_vender: arquivo não encontrado.",
-          `inadimplentes: ${inadimplentesSync.rowCount} linhas (${inadimplentesSync.insertedCount} novas, ${inadimplentesSync.updatedCount} atualizadas, ${inadimplentesSync.closedCount} encerradas).`,
+          inadimplentesSync
+            ? `inadimplentes: ${inadimplentesSync.rowCount} linhas (${inadimplentesSync.insertedCount} novas, ${inadimplentesSync.updatedCount} atualizadas, ${inadimplentesSync.closedCount} encerradas).`
+            : "Inadimplência bloqueada: revisar relatório e sincronização.",
           fidelidadeSyncResult
             ? `fidelidade: ${fidelidadeSyncResult.fidelidadeSync.updatedTrueCount} true, ${fidelidadeSyncResult.fidelidadeSync.updatedFalseCount} false.`
             : "fidelidade: não executado.",
@@ -248,6 +240,7 @@ export const dailySync = task({
 
       return {
         files,
+        outcome: inadimplentesSync ? "completed" : "partial",
         sync: {
           bdProducao: {
             fileName: productionDownload.fileName,
@@ -270,12 +263,9 @@ export const dailySync = task({
               }
             : null,
           inadimplentes: {
-            fileName: latestFile.fileName,
-            synced: true,
-            rowCount: inadimplentesSync.rowCount,
-            insertedCount: inadimplentesSync.insertedCount,
-            updatedCount: inadimplentesSync.updatedCount,
-            closedCount: inadimplentesSync.closedCount,
+            fileName: latestFile?.fileName ?? null,
+            synced: Boolean(inadimplentesSync),
+            ...inadimplentesSync,
           },
           fidelidade: fidelidadeSyncResult,
         },

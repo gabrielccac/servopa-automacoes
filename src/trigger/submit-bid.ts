@@ -19,7 +19,10 @@ import { normalizePhone } from "../lib/parsers.js";
 import { parseReminderPayload, type ReminderPayload, type ReminderTaskInput } from "../lib/reminders/shared.js";
 import {
   buildBidSubmissionIdempotencyKey,
-  fetchSubmittedBidLogsForReferenceMonth,
+  fetchBidBlocksForReferenceMonth,
+  indicatesPreviousProtocol,
+  prepareBidRegistration,
+  PREVIOUS_PROTOCOL_ERROR,
   upsertBidLog,
 } from "../lib/supabase/bid-logs.js";
 import {
@@ -98,6 +101,8 @@ type SubmitBidCheckResult =
       customer: SubmitBidCandidate;
       status: "skipped";
       reason:
+        | "previous_protocol"
+        | "already_submitted"
         | "missing_customer_context"
         | "inactive_customer"
         | "invalid_requested_bid"
@@ -121,6 +126,11 @@ type SubmitBidCheckResult =
     };
 
 type SubmitBidSimulationResult =
+  | {
+      customer: SubmitBidCandidate;
+      status: "manual-review";
+      reason: "previous_protocol";
+    }
   | {
       customer: SubmitBidCandidate;
       status: "simulated";
@@ -151,6 +161,30 @@ type SubmitBidExecutionResult =
       register?: CustomerBidRegisterResult;
       error: string;
     };
+
+export function summarizeBidOutcome(
+  precheckErrorCount: number,
+  manualReview: Set<string>,
+  simulations: Pick<SubmitBidSimulationResult, "status">[] = [],
+  executions: Array<{ status: "submitted" } | { status: "failed"; step: "register" | "customer-message" }> = [],
+) {
+  const simulationErrorCount = simulations.filter((r) => r.status === "failed").length;
+  const registerErrorCount = executions.filter((r) => r.status === "failed" && r.step === "register").length;
+  const messageErrorCount = executions.filter((r) => r.status === "failed" && r.step === "customer-message").length;
+  const errorCount = precheckErrorCount + simulationErrorCount + registerErrorCount + messageErrorCount;
+  return {
+    status: errorCount || manualReview.size ? "partial" : "completed",
+    manualReviewContracts: [...manualReview],
+    manualReviewCount: manualReview.size,
+    precheckErrorCount,
+    simulationErrorCount,
+    registerErrorCount,
+    messageErrorCount,
+    errorCount,
+    // A falha no comprovante não desfaz o registro no portal.
+    submittedCount: executions.length - registerErrorCount,
+  };
+}
 
 function toCustomerRef(customer: SubmitBidCandidate): ServopaCustomerRef {
   const grupo = String(customer.nr_grupo || "").trim();
@@ -302,6 +336,7 @@ function summarizeResult(result: SubmitBidCheckResult) {
 }
 
 function summarizeSimulationResult(result: SubmitBidSimulationResult) {
+  if (result.status === "manual-review") return result;
   if (result.status === "failed") {
     return {
       customer: result.customer,
@@ -397,16 +432,17 @@ function buildManagerReviewMessage(results: SubmitBidCheckResult[]): string {
     (result) =>
       result.status === "skipped" && result.reason === "requested_option_not_available",
   );
-  const otherSkippedResults = results.filter(
-    (result) =>
-      result.status === "skipped" && result.reason !== "requested_option_not_available",
-  );
+  const reviewCount = results.filter(
+    (result) => result.status === "skipped" && result.reason === "previous_protocol",
+  ).length;
   const failedResults = results.filter((result) => result.status === "failed");
+  const otherSkippedCount =
+    results.length - readyResults.length - unavailableResults.length - reviewCount - failedResults.length;
 
   const lines = [
     "Revisão da lista de lances para submissão:",
     "",
-    `Totais: ${readyResults.length} prontos, ${unavailableResults.length} com revisão na base, ${otherSkippedResults.length} outros pulados, ${failedResults.length} com erro.`,
+    `Totais: ${readyResults.length} prontos, ${reviewCount} bloqueados para revisão manual, ${unavailableResults.length} com revisão na base, ${otherSkippedCount} outros pulados, ${failedResults.length} com erro.`,
     "",
     "Clientes:",
   ];
@@ -424,6 +460,11 @@ function buildManagerReviewMessage(results: SubmitBidCheckResult[]): string {
 
     if (result.status === "failed") {
       lines.push(`⚠️ ${contract} - ${name} | erro: ${result.error}`);
+      continue;
+    }
+
+    if (result.reason === "previous_protocol") {
+      lines.push(`⛔ ${contract} - ${name} | protocolo anterior: revisão manual, sem reenvio`);
       continue;
     }
 
@@ -491,13 +532,24 @@ export const submitBid = task({
     const referenceMonth = getReferenceMonth(
       asOfDate ? new Date(`${asOfDate}T12:00:00.000Z`) : undefined,
     );
-    const submittedBidLogs = await fetchSubmittedBidLogsForReferenceMonth(referenceMonth);
-    const submittedContracts = new Set(submittedBidLogs.map((row) => row.nr_contrato));
+    const blocks = await fetchBidBlocksForReferenceMonth(referenceMonth);
+    const manualReview = new Set<string>();
+    const seen = new Set<string>();
+    const results: SubmitBidCheckResult[] = [];
+    let alreadySubmittedCount = 0;
     const dedupedCustomers = initialCustomers.filter((customer) => {
       const contract = String(customer.nr_contrato || "").trim();
-      return !submittedContracts.has(contract);
+      if (contract && seen.has(contract)) return false;
+      seen.add(contract);
+      if (blocks.manualReview.has(contract)) {
+        manualReview.add(contract);
+        results.push({ customer, status: "skipped", reason: "previous_protocol" });
+        return false;
+      }
+      if (!blocks.submitted.has(contract)) return true;
+      alreadySubmittedCount++;
+      return false;
     });
-    const alreadySubmittedCount = initialCustomers.length - dedupedCustomers.length;
 
     const missingContextCustomers = dedupedCustomers.filter(
       (customer) =>
@@ -517,24 +569,24 @@ export const submitBid = task({
       requestedDtVenc,
       fetchedCount: initialCustomers.length,
       alreadySubmittedCount,
+      manualReviewContracts: [...manualReview],
       missingContextCount: missingContextCustomers.length,
       selectedCount: customers.length,
     });
 
-    const results: SubmitBidCheckResult[] = missingContextCustomers.map((customer) => ({
-      customer,
-      status: "skipped",
-      reason: "missing_customer_context",
-      requestedBid: {
-        tp_lance: customer.tp_lance,
-        pct_lance: customer.pct_lance,
-      },
-    }));
+    for (const customer of missingContextCustomers) {
+      results.push({
+        customer,
+        status: "skipped",
+        reason: "missing_customer_context",
+        requestedBid: { tp_lance: customer.tp_lance, pct_lance: customer.pct_lance },
+      });
+    }
 
     const client = new HttpClient(getConfig().servopa);
 
     try {
-      await client.login();
+      if (customers.length) await client.login();
 
       for (const customer of customers) {
         try {
@@ -570,7 +622,7 @@ export const submitBid = task({
         selectedCount: customers.length,
         readyCount: readyResults.length,
         skippedCount: skippedResults.length,
-        errorCount: failedResults.length,
+        ...summarizeBidOutcome(failedResults.length, manualReview),
         sideEffects: {
           managerMessages: 0,
           customerMessages: 0,
@@ -627,14 +679,42 @@ export const submitBid = task({
     const simulationResults: SubmitBidSimulationResult[] = [];
     const executionResults: SubmitBidExecutionResult[] = [];
 
-    try {
-      await client.login();
+    // Outro lote pode ter sido aprovado durante a espera pelo gerente.
+    const currentBlocks = await fetchBidBlocksForReferenceMonth(referenceMonth);
+    const finalChecks = results.map((result): SubmitBidCheckResult => {
+      if (result.status !== "ready") return result;
+      const { customer } = result;
+      const contract = String(customer.nr_contrato).trim();
+      const review = currentBlocks.manualReview.has(contract);
+      if (!review && !currentBlocks.submitted.has(contract)) return result;
+      if (review) manualReview.add(contract);
+      else alreadySubmittedCount++;
+      return {
+        customer,
+        status: "skipped",
+        reason: review ? "previous_protocol" : "already_submitted",
+      };
+    });
+    const approvedResults = finalChecks.filter((result) => result.status === "ready");
 
-      for (const readyResult of readyResults) {
+    try {
+      if (approvedResults.length) await client.login();
+
+      for (const readyResult of approvedResults) {
         const customer = readyResult.customer;
         const contract = String(customer.nr_contrato || "").trim();
         const reminderReferenceDate = asOfDate ?? getTodayIsoDateInSaoPaulo();
-        let simulation: BidSimulationResult | null = null;
+        const bidLog = {
+          nr_contrato: contract,
+          nm_consorciado: customer.nm_consorciado,
+          nr_cota: customer.nr_cota,
+          nr_grupo: customer.nr_grupo ? String(customer.nr_grupo) : null,
+          tp_lance: customer.tp_lance,
+          pct_lance: customer.pct_lance,
+          reference_month: referenceMonth,
+          idempotency_key: buildBidSubmissionIdempotencyKey(contract, referenceMonth),
+        };
+        let simulation: BidSimulationResult;
         let register: CustomerBidRegisterResult | null = null;
 
         try {
@@ -647,20 +727,36 @@ export const submitBid = task({
               diluicao_em_parcelas: customer.diluicao_em_parcelas ?? null,
             },
           );
-
-          simulationResults.push({
-            customer,
-            status: "simulated",
-            simulation,
-          });
-
-          if (stopBeforeRegister) {
-            continue;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          simulationResults.push({ customer, status: "failed", error: message });
+          if (indicatesPreviousProtocol(message)) {
+            manualReview.add(contract);
+            if (!stopBeforeRegister) {
+              await upsertBidLog({ ...bidLog, status: "failed", last_error: message });
+            }
           }
+          continue;
+        }
 
+        const registration = prepareBidRegistration(simulation.registerPayload);
+        if (!registration) {
+          manualReview.add(contract);
+          simulationResults.push({ customer, status: "manual-review", reason: "previous_protocol" });
+          logger.warn(PREVIOUS_PROTOCOL_ERROR, { contract, referenceMonth });
+          if (!stopBeforeRegister) {
+            await upsertBidLog({ ...bidLog, status: "failed", last_error: PREVIOUS_PROTOCOL_ERROR });
+          }
+          continue;
+        }
+
+        simulationResults.push({ customer, status: "simulated", simulation });
+        if (stopBeforeRegister) continue;
+
+        try {
           register = await registerCustomerBid(
             client,
-            simulation.registerPayload,
+            registration,
             {
               currentInfo: simulation.currentInfo,
               eventInfo: simulation.eventInfo,
@@ -676,14 +772,7 @@ export const submitBid = task({
           });
 
           await upsertBidLog({
-            nr_contrato: contract,
-            nm_consorciado: customer.nm_consorciado,
-            nr_cota: customer.nr_cota,
-            nr_grupo: customer.nr_grupo ? String(customer.nr_grupo) : null,
-            tp_lance: customer.tp_lance,
-            pct_lance: customer.pct_lance,
-            reference_month: referenceMonth,
-            idempotency_key: buildBidSubmissionIdempotencyKey(contract, referenceMonth),
+            ...bidLog,
             status: "submitted",
             protocolo: register.registerResponse.protocolo,
             url_comprovante: register.comprovanteUrl,
@@ -755,73 +844,47 @@ export const submitBid = task({
             comprovanteUrl: register?.comprovanteUrl ?? null,
           });
 
-          if (!simulation) {
-            simulationResults.push({
-              customer,
-              status: "failed",
-              error: errorMessage,
-            });
-          } else if (!stopBeforeRegister) {
-            const isRegisterFailure = register === null;
+          const isRegisterFailure = register === null;
 
-            await upsertBidLog({
+          if (isRegisterFailure && indicatesPreviousProtocol(errorMessage)) manualReview.add(contract);
+          await upsertBidLog({
+            ...bidLog,
+            status: isRegisterFailure ? "failed" : "submitted",
+            protocolo: register?.registerResponse.protocolo ?? null,
+            url_comprovante: register?.comprovanteUrl ?? null,
+            last_error: errorMessage,
+          });
+
+          if (!isRegisterFailure) {
+            await upsertReminderLog({
+              idempotency_key: buildDateScopedReminderIdempotencyKey(
+                BID_COMPROVANTE_REMINDER_TYPE,
+                contract,
+                reminderReferenceDate,
+              ),
               nr_contrato: contract,
               nm_consorciado: customer.nm_consorciado,
-              nr_cota: customer.nr_cota,
-              nr_grupo: customer.nr_grupo ? String(customer.nr_grupo) : null,
-              tp_lance: customer.tp_lance,
-              pct_lance: customer.pct_lance,
-              reference_month: referenceMonth,
-              idempotency_key: buildBidSubmissionIdempotencyKey(contract, referenceMonth),
-              status: isRegisterFailure ? "failed" : "submitted",
-              protocolo: register?.registerResponse.protocolo ?? null,
-              url_comprovante: register?.comprovanteUrl ?? null,
-              last_error: errorMessage,
-            });
-
-            if (!isRegisterFailure) {
-              await upsertReminderLog({
-                idempotency_key: buildDateScopedReminderIdempotencyKey(
-                  BID_COMPROVANTE_REMINDER_TYPE,
-                  contract,
-                  reminderReferenceDate,
-                ),
-                nr_contrato: contract,
-                nm_consorciado: customer.nm_consorciado,
-                cd_whatsapp: customer.cd_whatsapp,
-                reminder_type: BID_COMPROVANTE_REMINDER_TYPE,
-                reference_date: reminderReferenceDate,
-                status: "failed",
-                message_body: buildBidReceiptMessage(
-                  customer.nm_consorciado,
-                  customer.nr_contrato,
-                  customer.nr_cota,
-                ),
-                external_message_id: null,
-                last_error: errorMessage,
-                sent_at: null,
-              });
-            }
-
-            executionResults.push({
-              customer,
+              cd_whatsapp: customer.cd_whatsapp,
+              reminder_type: BID_COMPROVANTE_REMINDER_TYPE,
+              reference_date: reminderReferenceDate,
               status: "failed",
-              step: isRegisterFailure ? "register" : "customer-message",
-              simulation,
-              register: register ?? undefined,
-              error: errorMessage,
+              message_body: buildBidReceiptMessage(
+                customer.nm_consorciado,
+                customer.nr_contrato,
+                customer.nr_cota,
+              ),
+              external_message_id: null,
+              last_error: errorMessage,
+              sent_at: null,
             });
-          }
-
-          if (simulation) {
-            continue;
           }
 
           executionResults.push({
             customer,
             status: "failed",
-            step: "register",
-            simulation: undefined,
+            step: isRegisterFailure ? "register" : "customer-message",
+            simulation,
+            register: register ?? undefined,
             error: errorMessage,
           });
         }
@@ -834,64 +897,30 @@ export const submitBid = task({
     const simulatedResults = simulationResults.filter(
       (result) => result.status === "simulated",
     );
-    const simulationFailedResults = simulationResults.filter(
-      (result) => result.status === "failed",
-    );
-
-    if (stopBeforeRegister) {
-      return {
-        workflow: "submit-bid",
-        mode: "availability-check-manager-confirmation-and-simulation-only",
-        stopBeforeRegister: true,
-        source: payloadCustomers ? "payload" : "database",
-        requestedDtVenc,
-        fetchedCount: initialCustomers.length,
-        alreadySubmittedCount,
-        missingContextCount: missingContextCustomers.length,
-        selectedCount: customers.length,
-        readyCount: readyResults.length,
-        skippedCount: skippedResults.length,
-        errorCount: failedResults.length,
-        managerPhone,
-        waitpointTokenId: token.id,
-        reviewSendResponse,
-        confirmationPayload,
-        confirmationSendResponse,
-        simulatedCount: simulatedResults.length,
-        simulationErrorCount: simulationFailedResults.length,
-        results: results.map(summarizeResult),
-        simulationResults: simulationResults.map(summarizeSimulationResult),
-      };
-    }
-
-    const submittedResults = executionResults.filter((result) => result.status === "submitted");
-    const executionFailedResults = executionResults.filter((result) => result.status === "failed");
-
     return {
       workflow: "submit-bid",
-      mode: "availability-check-manager-confirmation-simulation-and-register",
-      stopBeforeRegister: false,
+      mode: stopBeforeRegister
+        ? "availability-check-manager-confirmation-and-simulation-only"
+        : "availability-check-manager-confirmation-simulation-and-register",
+      stopBeforeRegister,
       source: payloadCustomers ? "payload" : "database",
       requestedDtVenc,
       fetchedCount: initialCustomers.length,
       alreadySubmittedCount,
       missingContextCount: missingContextCustomers.length,
       selectedCount: customers.length,
-      readyCount: readyResults.length,
-      skippedCount: skippedResults.length,
-      errorCount: failedResults.length,
+      readyCount: approvedResults.length,
+      skippedCount: finalChecks.filter((result) => result.status === "skipped").length,
+      ...summarizeBidOutcome(failedResults.length, manualReview, simulationResults, executionResults),
       managerPhone,
       waitpointTokenId: token.id,
       reviewSendResponse,
       confirmationPayload,
       confirmationSendResponse,
       simulatedCount: simulatedResults.length,
-      simulationErrorCount: simulationFailedResults.length,
-      submittedCount: submittedResults.length,
-      registerErrorCount: executionFailedResults.length,
-      results: results.map(summarizeResult),
+      results: finalChecks.map(summarizeResult),
       simulationResults: simulationResults.map(summarizeSimulationResult),
-      executionResults: executionResults.map(summarizeExecutionResult),
+      ...(stopBeforeRegister ? {} : { executionResults: executionResults.map(summarizeExecutionResult) }),
     };
   },
 });
