@@ -15,6 +15,7 @@ import {
 import type { ServopaCustomerRef } from "../lib/servopa/customer-context.js";
 import { HttpClient } from "../lib/servopa/http-client.js";
 import { getTodayIsoDateInSaoPaulo } from "../lib/supabase/customers.js";
+import { runEffect } from "../lib/supabase/effects.js";
 import {
   fetchOfferGroupConfigs,
   fetchOfferReminderCandidates,
@@ -43,7 +44,7 @@ type OfferReminderDecision =
       status: "candidate";
       offer: OfferStep;
       reminderType: string;
-      reason: "progression_upgrade";
+      reason: "progression_upgrade" | "available_offer";
       currentLance: LanceStateRow | null;
       validation: CustomerLanceOptionsResult;
     }
@@ -55,7 +56,6 @@ type OfferReminderDecision =
         | "already_sent_offer"
         | "next_offer_not_available"
         | "unsupported_current_lance_type"
-        | "unknown_current_lance"
         | "group_rules_unavailable"
         | "group_has_no_fidelidade"
         | "current_lance_not_in_group_hierarchy";
@@ -122,16 +122,17 @@ export function chooseOfferForCustomer(
     status: "candidate",
     offer,
     reminderType: offer.reminderType,
-    reason: "progression_upgrade",
+    reason: currentLance?.tp_lance && currentLance.pct_lance !== null ? "progression_upgrade" : "available_offer",
     currentLance,
     validation,
   };
 }
 
 function summarizeDecision(result: OfferReminderDecision) {
+  const { nm_cpfcnpj_consorciado: _document, ...customer } = result.customer;
   if (result.status === "failed") {
     return {
-      customer: result.customer,
+      customer,
       status: result.status,
       error: result.error,
       currentLance: result.currentLance,
@@ -140,7 +141,7 @@ function summarizeDecision(result: OfferReminderDecision) {
 
   if (result.status === "skipped") {
     return {
-      customer: result.customer,
+      customer,
       status: result.status,
       reason: result.reason,
       currentLance: result.currentLance,
@@ -155,7 +156,7 @@ function summarizeDecision(result: OfferReminderDecision) {
   }
 
   return {
-    customer: result.customer,
+    customer,
     status: result.status,
     offerType: result.offer.lanceType,
     offerPct: result.offer.pctLance,
@@ -175,7 +176,7 @@ interface OfferCandidateGroup {
   phone: string | null;
   customerName: string | null;
   offer: OfferStep;
-  reason: "progression_upgrade";
+  reason: "progression_upgrade" | "available_offer";
   candidates: Extract<OfferReminderDecision, { status: "candidate" }>[];
 }
 
@@ -186,8 +187,11 @@ function groupOfferCandidates(
 
   for (const candidate of candidates) {
     const phone = normalizePhone(candidate.customer.cd_whatsapp);
+    const document = String(candidate.customer.nm_cpfcnpj_consorciado ?? "").replace(/[.\s/-]/g, "");
+    const identified = /^(?:\d{11}|\d{14})$/.test(document) && !/^(\d)\1+$/.test(document);
     const key = [
       phone ?? `missing:${candidate.customer.nr_contrato}`,
+      identified ? `doc:${document}` : `contract:${candidate.customer.nr_contrato}`,
       candidate.reminderType,
       candidate.reason,
     ].join("|");
@@ -246,7 +250,9 @@ function buildOfferMessage(group: OfferCandidateGroup): string {
     return `• ${contract} — Cota ${cota}`;
   });
   const target = group.candidates.length === 1 ? "sua cota" : "suas cotas";
-  const explanation = "Ao confirmar, atualizaremos seu lance automático para esta nova condição.";
+  const explanation = group.reason === "available_offer"
+    ? "Ao confirmar, configuraremos seu lance automático para esta condição."
+    : "Ao confirmar, atualizaremos seu lance automático para esta nova condição.";
 
   return [
     `Olá, ${formatCustomerFirstName(group.customerName)}! Tudo bem?`,
@@ -409,27 +415,33 @@ export const offerReminder = task({
         }
 
         try {
-          const { sendResponse } = await sendReminderMessage(zapiConfig, {
-            phone: group.phone,
-            message: plan.message,
-            buttonActions: plan.buttonActions,
-            dryRun: false,
-          });
+          const phone = group.phone;
+          const keys = group.candidates.map(({ reminderType, customer }) =>
+            buildOfferReminderIdempotencyKey(reminderType, customer.nr_contrato),
+          );
+          const { sendResponse } = await runEffect(
+            "offer",
+            keys,
+            () => sendReminderMessage(zapiConfig, {
+              phone,
+              message: plan.message,
+              buttonActions: plan.buttonActions,
+              dryRun: false,
+            }),
+            (result) => getSendResponseExternalId(result.sendResponse),
+          );
           const externalMessageId = getSendResponseExternalId(sendResponse);
           const sentAt = new Date().toISOString();
 
           sentMessageCount += 1;
           sentContractCount += group.candidates.length;
 
-          for (const candidate of group.candidates) {
+          for (const [index, candidate] of group.candidates.entries()) {
             const contract = String(candidate.customer.nr_contrato ?? "").trim();
 
             try {
               await upsertReminderLog({
-                idempotency_key: buildOfferReminderIdempotencyKey(
-                  candidate.reminderType,
-                  contract,
-                ),
+                idempotency_key: keys[index],
                 nr_contrato: contract,
                 nm_consorciado: candidate.customer.nm_consorciado,
                 cd_whatsapp: candidate.customer.cd_whatsapp,
@@ -468,7 +480,7 @@ export const offerReminder = task({
 
     return {
       workflow: "offer-reminder",
-      policyVersion: "group-hierarchy-v1",
+      policyVersion: "group-hierarchy-v2",
       groupConfigs,
       source: payloadCustomers ? "payload" : "database",
       dryRun,

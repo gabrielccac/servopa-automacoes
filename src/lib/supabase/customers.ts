@@ -111,12 +111,21 @@ export function getDayAfterTomorrowIsoDateInSaoPaulo(date = new Date()): string 
   return getTodayIsoDateInSaoPaulo(getDateInSaoPauloDaysAhead(2, date));
 }
 
-function getMonthDayInSaoPaulo(date = new Date()): string {
-  return `${getSaoPauloDatePart(date, "month")}-${getSaoPauloDatePart(date, "day")}`;
+export function getPaymentDueDateInSaoPaulo(
+  asOfDate?: string,
+  daysBeforeDue = 2,
+): string {
+  if (!Number.isInteger(daysBeforeDue) || daysBeforeDue < 0) {
+    throw new Error("daysBeforeDue must be a non-negative integer");
+  }
+
+  return getTodayIsoDateInSaoPaulo(
+    getDateInSaoPauloDaysAhead(daysBeforeDue, getReferenceDate(asOfDate)),
+  );
 }
 
-function getDayAfterTomorrowDayInSaoPaulo(date = new Date()): number {
-  return Number.parseInt(getSaoPauloDatePart(getDateInSaoPauloDaysAhead(2, date), "day"), 10);
+function getMonthDayInSaoPaulo(date = new Date()): string {
+  return `${getSaoPauloDatePart(date, "month")}-${getSaoPauloDatePart(date, "day")}`;
 }
 
 interface BirthdayCustomerSourceRow {
@@ -146,7 +155,7 @@ interface AltBirthdayCustomerRow {
   status: string | null;
 }
 
-function normalizeDocument(value: string | null | undefined): string | null {
+export function normalizeDocument(value: string | null | undefined): string | null {
   const digits = String(value ?? "").replace(/\D/g, "");
   return digits || null;
 }
@@ -218,6 +227,7 @@ export async function fetchActiveBirthdayCustomersToday(asOfDate?: string): Prom
 export async function fetchUpcomingPaymentReminderCustomers(
   asOfDate?: string,
   payloadCustomers?: Customer[],
+  daysBeforeDue = 2,
 ): Promise<Customer[]> {
   const contracts = payloadCustomers?.map((customer) => String(customer.nr_contrato ?? "").trim()).filter(Boolean);
   if (contracts && contracts.length === 0) return [];
@@ -241,12 +251,18 @@ export async function fetchUpcomingPaymentReminderCustomers(
         ds_meio_pagamento: byContract.get(String(customer.nr_contrato ?? "").trim())!.ds_meio_pagamento,
       }));
   }
-  const targetDay = getDayAfterTomorrowDayInSaoPaulo(getReferenceDate(asOfDate));
+  const targetDay = Number.parseInt(
+    getSaoPauloDatePart(
+      getDateInSaoPauloDaysAhead(daysBeforeDue, getReferenceDate(asOfDate)),
+      "day",
+    ),
+    10,
+  );
 
   return eligibleRows.filter((row) => row.nr_diavenc === targetDay);
 }
 
-export async function fetchActiveRecentContemplationCustomers(asOfDate?: string): Promise<Customer[]> {
+export async function fetchActiveRecentContemplationCustomers(asOfDate?: string, todayOnly = false): Promise<Customer[]> {
   const rows = await supabaseRestGetAll<Customer>(
     "/rest/v1/bd_producao?select=nr_contrato,nm_consorciado,cd_whatsapp,dt_cancelamento,nr_cota,dt_contemplacao,nr_diavenc,nr_grupo&dt_cancelamento=is.null&dt_contemplacao=not.is.null",
   );
@@ -255,7 +271,7 @@ export async function fetchActiveRecentContemplationCustomers(asOfDate?: string)
 
   return rows.filter((row) => {
     const contemplationDate = String(row.dt_contemplacao || "").slice(0, 10);
-    return contemplationDate === todayIso || contemplationDate === yesterdayIso;
+    return contemplationDate === todayIso || (!todayOnly && contemplationDate === yesterdayIso);
   });
 }
 

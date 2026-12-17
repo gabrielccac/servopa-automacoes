@@ -8,6 +8,7 @@ import { dailySync } from "./daily-sync.js";
 import { overduePaymentReminder } from "./overdue-payment-reminder.js";
 import { paymentReminder } from "./payment-reminder.js";
 import { verifyActiveCustomers } from "./verify-active-customers.js";
+import { welcomeReminder } from "./welcome-reminder.js";
 
 interface DailyOrchestratorInput {
   dryRun?: boolean;
@@ -43,16 +44,53 @@ function getNumber(value: unknown, key: string): number {
   return typeof candidate === "number" && Number.isFinite(candidate) ? candidate : 0;
 }
 
+function mergePaymentReminderOutputs(outputs: unknown[]): Record<string, unknown> {
+  const numericKeys = [
+    "fetchedCount",
+    "alreadyProcessedCount",
+    "selectedCount",
+    "sentCount",
+    "sentMessageCount",
+    "plannedMessageCount",
+    "logErrorCount",
+    "dryRunCount",
+    "skippedCount",
+    "errorCount",
+  ];
+  const merged: Record<string, unknown> = {
+    workflow: "payment-reminder",
+    stages: outputs,
+    results: outputs.flatMap((output) => {
+      const results = asRecord(output).results;
+      return Array.isArray(results) ? results : [];
+    }),
+  };
+
+  for (const key of numericKeys) {
+    merged[key] = outputs.reduce(
+      (total: number, output) => total + getNumber(output, key),
+      0,
+    );
+  }
+
+  return merged;
+}
+
 function formatReminderSummary(
   label: string,
   output: unknown,
   extra?: { key: string; label: string },
 ): string {
+  const sentCount = typeof asRecord(output).sentMessageCount === "number"
+    ? getNumber(output, "sentMessageCount")
+    : getNumber(output, "sentCount");
   const details = [
-    `${getNumber(output, "sentCount")} enviadas`,
+    `${sentCount} enviadas`,
     `${getNumber(output, "skippedCount")} ignoradas`,
     `${getNumber(output, "errorCount")} falhas`,
   ];
+  const logErrorCount = getNumber(output, "logErrorCount");
+  if (logErrorCount > 0) details.push(`${logErrorCount} registros com erro ao salvar`);
 
   if (extra) {
     details.push(`${extra.label}: ${getNumber(output, extra.key)}`);
@@ -69,6 +107,7 @@ export function buildDailyExecutionSummary(input: {
   date: string;
   sync: unknown;
   activeVerification: unknown;
+  welcome?: unknown;
   birthday: unknown;
   contemplation: unknown;
   payment: unknown;
@@ -91,6 +130,7 @@ export function buildDailyExecutionSummary(input: {
       : `Inadimplentes sincronizados: ${getNumber(inadimplentes, "rowCount")} linhas (${getNumber(inadimplentes, "insertedCount")} novas, ${getNumber(inadimplentes, "updatedCount")} atualizadas, ${getNumber(inadimplentes, "closedCount")} encerradas).`,
     `Fidelidade: ${getNumber(fidelidade, "updatedTrueCount")} true, ${getNumber(fidelidade, "updatedFalseCount")} false.`,
     `Clientes ativos: ${getNumber(active, "verifiedActiveCount")} verificados, ${getNumber(active, "customersToActivateCount")} ativados, ${getNumber(active, "customersToInactivateCount")} inativados.`,
+    input.welcome ? formatReminderSummary("Boas-vindas", input.welcome) : "Boas-vindas: não concluído.",
     formatReminderSummary("Aniversários", input.birthday),
     formatReminderSummary("Contemplações", input.contemplation),
     formatReminderSummary("Lembrete de pagamento", input.payment, {
@@ -127,18 +167,39 @@ export const dailyOrchestrator = schedules.task({
     logger.log("Daily sync completed");
 
     const reminderResults: ReminderRunResult[] = [];
-    const paymentResult = await paymentReminder.triggerAndWait(childPayload);
-    if (paymentResult.ok) {
+    const welcome = await welcomeReminder.triggerAndWait(childPayload);
+    if (welcome.ok) {
+      reminderResults.push({ workflow: "welcome-reminder", status: "completed", output: welcome.output });
+    } else {
+      reminderResults.push({ workflow: "welcome-reminder", status: "failed", error: String(welcome.error) });
+      logger.error("welcome-reminder failed", { error: String(welcome.error) });
+    }
+    const paymentOutputs: unknown[] = [];
+    for (const paymentStage of ["d5", "d2", "day"] as const) {
+      const paymentResult = await paymentReminder.triggerAndWait({
+        ...childPayload,
+        paymentStage,
+      });
+      if (paymentResult.ok) {
+        paymentOutputs.push(paymentResult.output);
+        logger.log(`payment-reminder ${paymentStage} completed`);
+      } else {
+        const error = String(paymentResult.error);
+        reminderResults.push({
+          workflow: `payment-reminder-${paymentStage}`,
+          status: "failed",
+          error,
+        });
+        logger.error(`payment-reminder ${paymentStage} failed`, { error });
+      }
+    }
+    const paymentOutput = mergePaymentReminderOutputs(paymentOutputs);
+    if (paymentOutputs.length > 0) {
       reminderResults.push({
         workflow: "payment-reminder",
         status: "completed",
-        output: paymentResult.output,
+        output: paymentOutput,
       });
-      logger.log("payment-reminder completed");
-    } else {
-      const error = String(paymentResult.error);
-      reminderResults.push({ workflow: "payment-reminder", status: "failed", error });
-      logger.error("payment-reminder failed", { error });
     }
 
     const verification = await verifyActiveCustomers.triggerAndWait(childPayload);
@@ -193,6 +254,7 @@ export const dailyOrchestrator = schedules.task({
     let summary = buildDailyExecutionSummary({
       date: asOfDate ?? getTodayIsoDateInSaoPaulo(),
       sync: syncOutput,
+      welcome: resultByWorkflow.get("welcome-reminder")?.output,
       activeVerification: activeVerificationOutput,
       birthday: resultByWorkflow.get("birthday-reminder")?.output,
       contemplation: resultByWorkflow.get("contemplation-reminder")?.output,
@@ -232,6 +294,7 @@ export const dailyOrchestrator = schedules.task({
       ...(summaryError ? { summaryError } : {}),
       order: [
         "daily-sync",
+        "welcome-reminder",
         "payment-reminder",
         "verify-active-customers",
         "birthday-reminder",

@@ -6,6 +6,8 @@ import {
 } from "./client.js";
 
 export const PAYMENT_DUE_D2_REMINDER_TYPE = "payment_due_d2";
+export const PAYMENT_DUE_D5_REMINDER_TYPE = "payment_due_d5";
+export const PAYMENT_DUE_DAY_REMINDER_TYPE = "payment_due_day";
 export const BIRTHDAY_REMINDER_TYPE = "birthday";
 export const CONTEMPLATION_REMINDER_TYPE = "contemplation";
 export const OVERDUE_PAYMENT_D1_REMINDER_TYPE = "overdue_payment_d1";
@@ -15,7 +17,12 @@ export const OFFER_FIDELIDADE_30_REMINDER_TYPE = "offer_fidelidade_30";
 export const OFFER_FIDELIDADE_15_REMINDER_TYPE = "offer_fidelidade_15";
 export const BID_COMPROVANTE_REMINDER_TYPE = "bid_comprovante";
 
-export type ReminderLogStatus = "sent" | "skipped" | "failed";
+export type ReminderLogStatus = "sent" | "skipped" | "failed" | "pending" | "sending";
+
+export interface PaymentInstallmentRef {
+  number: number;
+  kind: string;
+}
 
 export function isTerminalReminderLogStatus(
   status: ReminderLogStatus | undefined,
@@ -34,6 +41,7 @@ export interface ReminderLogRow {
   status: ReminderLogStatus;
   message_body: string | null;
   external_message_id: string | null;
+  payment_installment?: PaymentInstallmentRef | null;
   last_error: string | null;
   sent_at: string | null;
   created_at: string;
@@ -50,6 +58,7 @@ export interface UpsertReminderLogInput {
   status: ReminderLogStatus;
   message_body?: string | null;
   external_message_id?: string | null;
+  payment_installment?: PaymentInstallmentRef | null;
   last_error?: string | null;
   sent_at?: string | null;
 }
@@ -59,6 +68,7 @@ export async function fetchReminderLogs(options: {
   referenceDates?: string[];
   idempotencyKeys?: string[];
   contracts?: string[];
+  paymentMessageId?: string;
 }): Promise<ReminderLogRow[]> {
   const referenceDates = [...new Set((options.referenceDates ?? []).filter(Boolean))];
   const idempotencyKeys = [...new Set((options.idempotencyKeys ?? []).filter(Boolean))];
@@ -72,6 +82,10 @@ export async function fetchReminderLogs(options: {
 
   if (options.reminderType) {
     path += `&reminder_type=eq.${encodeURIComponent(options.reminderType)}`;
+  }
+
+  if (options.paymentMessageId) {
+    path += `&external_message_id=eq.${encodeURIComponent(options.paymentMessageId)}&payment_installment=not.is.null&status=eq.sent`;
   }
 
   if (referenceDates.length > 0) {
@@ -95,10 +109,8 @@ export async function fetchReminderLogs(options: {
   return supabaseRestGetAll<ReminderLogRow>(path);
 }
 
-export async function upsertReminderLog(
-  input: UpsertReminderLogInput,
-): Promise<ReminderLogRow | null> {
-  const body = {
+function buildReminderLogBody(input: UpsertReminderLogInput) {
+  return {
     idempotency_key: input.idempotency_key,
     nr_contrato: input.nr_contrato,
     nm_consorciado: input.nm_consorciado,
@@ -108,9 +120,37 @@ export async function upsertReminderLog(
     status: input.status,
     message_body: input.message_body ?? null,
     external_message_id: input.external_message_id ?? null,
+    ...(input.payment_installment !== undefined ? { payment_installment: input.payment_installment } : {}),
     last_error: input.last_error ?? null,
     sent_at: input.sent_at ?? null,
   };
+}
+
+export async function upsertReminderLogs(inputs: UpsertReminderLogInput[]): Promise<void> {
+  if (inputs.length === 0) return;
+  if (inputs.length === 1) {
+    await upsertReminderLog(inputs[0]);
+    return;
+  }
+
+  const response = await supabaseRestPost(
+    "/rest/v1/reminder_logs?on_conflict=idempotency_key",
+    inputs.map(buildReminderLogBody),
+    { headers: { Prefer: "resolution=merge-duplicates,return=minimal" } },
+  );
+  if (response.ok) return;
+  if (response.status !== 409) {
+    throw new Error(`Failed to upsert reminder logs - HTTP ${response.status}`);
+  }
+
+  // Reconcile pre-existing rows whose logical key matches a different idempotency key.
+  for (const input of inputs) await upsertReminderLog(input);
+}
+
+export async function upsertReminderLog(
+  input: UpsertReminderLogInput,
+): Promise<ReminderLogRow | null> {
+  const body = buildReminderLogBody(input);
 
   const upsertResponse = await supabaseRestPost(
     "/rest/v1/reminder_logs?on_conflict=idempotency_key",

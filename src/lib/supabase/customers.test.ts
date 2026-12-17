@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fetchActiveRecentContemplationCustomers, fetchUpcomingPaymentReminderCustomers, type Customer } from "./customers.js";
+import {
+  fetchActiveRecentContemplationCustomers,
+  fetchUpcomingPaymentReminderCustomers,
+  getPaymentDueDateInSaoPaulo,
+  type Customer,
+} from "./customers.js";
 import { runTextReminderWorkflow } from "../reminders/shared.js";
 import { getConfig } from "../config.js";
 
@@ -49,6 +54,12 @@ test("payment selection excludes credit cards from the database, including manua
   assert.equal(requests.length, fetchCount);
 });
 
+test("payment reminder dates support D-5, D-2, and the due date", () => {
+  assert.equal(getPaymentDueDateInSaoPaulo("2026-12-03", 5), "2026-12-08");
+  assert.equal(getPaymentDueDateInSaoPaulo("2026-12-14", 2), "2026-12-16");
+  assert.equal(getPaymentDueDateInSaoPaulo("2026-12-21", 0), "2026-12-21");
+});
+
 test("contemplation includes today and yesterday across month/year boundaries", async (t) => {
   configureFixtureEnvironment();
   let dates = ["2026-10-23", "2026-10-22", "2026-10-21", "2026-10-24", null];
@@ -62,6 +73,8 @@ test("contemplation includes today and yesterday across month/year boundaries", 
   dates = ["2026-12-31", "2027-01-01", "2026-12-30"];
   assert.deepEqual((await fetchActiveRecentContemplationCustomers("2027-01-01"))
     .map((row) => row.dt_contemplacao), ["2026-12-31", "2027-01-01"]);
+  assert.deepEqual((await fetchActiveRecentContemplationCustomers("2027-01-01", true))
+    .map((row) => row.dt_contemplacao), ["2027-01-01"]);
   dates = ["2028-02-29", "2028-03-01", "2028-02-28"];
   assert.deepEqual((await fetchActiveRecentContemplationCustomers("2028-03-01"))
     .map((row) => row.dt_contemplacao), ["2028-02-29", "2028-03-01"]);

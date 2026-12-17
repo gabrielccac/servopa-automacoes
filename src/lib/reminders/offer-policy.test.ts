@@ -13,14 +13,19 @@ test("group hierarchies distinguish Fixo from Fidelidade and recognize all group
   assert.ok(parseGroupOfferHierarchy(6, "LANCE FIDELIDADE 120%").erro);
 });
 
-test("offers require a known current state and a better option in that group's hierarchy", () => {
+test("offers use group and individual availability, and require improvement when the current state is known", () => {
   const options = [10, 15, 20, 30].map((pct_lance) => ({ lance_type: "FIDELIDADE" as const, pct_lance }));
   const current = { tp_lance: "FIDELIDADE", pct_lance: 30 };
   assert.equal(getNextOfferStep(current, options, [30, 20, 10])?.pctLance, 10);
   assert.equal(getNextOfferStep(current, options, [30, 15])?.pctLance, 15);
   assert.equal(getNextOfferStep(current, options.filter((o) => o.pct_lance !== 10), [30, 20, 10])?.pctLance, 20);
   assert.equal(getNextOfferStep({ tp_lance: "FIDELIDADE", pct_lance: 10 }, options, [30, 20, 10]), null);
-  assert.equal(getNextOfferStep(null, options, [30, 20, 10]), null);
+  assert.equal(getNextOfferStep(null, options, [30, 20, 10])?.pctLance, 10);
+  assert.equal(getNextOfferStep(null, options.filter((o) => o.pct_lance === 15), [30, 20, 10]), null);
+  assert.equal(getNextOfferStep(null, [{ lance_type: "FIXO", pct_lance: 30 }], [30, 15]), null);
+  assert.equal(getNextOfferStep({ tp_lance: "FIDELIDADE", pct_lance: null }, options, [30, 20, 10])?.pctLance, 10);
+  assert.equal(offerPrecheck(null, undefined), "group_rules_unavailable");
+  assert.equal(offerPrecheck(null, { nr_grupo: 1, hierarquia_fidelidade: [] }), "group_has_no_fidelidade");
   assert.equal(getNextOfferStep({ tp_lance: "FIXO", pct_lance: 30 }, options, [15])?.pctLance, 15);
   assert.equal(getNextOfferStep(current, options.filter((o) => o.pct_lance === 15), [30, 20, 10]), null);
   assert.equal(offerPrecheck(current, undefined), "group_rules_unavailable");

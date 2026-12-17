@@ -1,4 +1,5 @@
 import { parseSemicolonCsv } from "../csv.js";
+import { queueNewCustomers } from "../reminders/welcome.js";
 import { parseInadimplentesPdf, type InadimplenteRecord } from "../pdf-parser.js";
 import {
   supabaseRestDelete,
@@ -525,15 +526,18 @@ export async function syncBdClientesCsv(
   snapshotDate: string,
 ): Promise<{
   rowCount: number;
+  welcomeQueued: number;
 }> {
   const rows = mapBdClientesRows(csvText).map((row) => ({
     ...row,
     dt_snapshot: snapshotDate,
   }));
+  // Capture the difference before the upsert, even if the rest of daily-sync fails.
+  const welcomeQueued = await queueNewCustomers(rows, snapshotDate);
   await upsertBdClientesRows(rows);
 
   return {
-    rowCount: rows.length,
+    rowCount: rows.length, welcomeQueued,
   };
 }
 

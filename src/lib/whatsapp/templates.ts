@@ -27,10 +27,20 @@ export function formatCustomerFirstName(
   return formatted || "Cliente";
 }
 
-export const PAYMENT_DUE_D1_TEMPLATE = [
+export function buildWelcomeMessage(name: string | null): string {
+  return [
+    name?.trim() ? `Olá, ${formatCustomerFirstName(name)}! 👋` : "Olá! 👋",
+    "",
+    "Boas-vindas ao Consórcio Servopa! É um prazer ter você com a gente.",
+    "",
+    "Por aqui, você vai receber lembretes de vencimento e avisos sobre o seu consórcio. Se tiver alguma dúvida, é só responder a esta mensagem.",
+  ].join("\n");
+}
+
+export const PAYMENT_DUE_TEMPLATE = [
   "Bom dia, {{name}}. Tudo bem?",
   "",
-  "Passando aqui para te avisar que a parcela da sua cota {{cota}} vence depois de amanhã!",
+  "Passando aqui para te avisar que a parcela da sua cota {{cota}} vence {{dueTiming}}!",
   "",
   "Caso você precise do boleto para realizar o pagamento, estou enviando aqui o link de acesso!",
   "",
@@ -41,12 +51,14 @@ export const PAYMENT_DUE_D1_TEMPLATE = [
   "Até logo!",
 ].join("\n");
 
+export const PAYMENT_DUE_D1_TEMPLATE = PAYMENT_DUE_TEMPLATE;
+
 export const BIRTHDAY_TEMPLATE = [
   "Olá, {{name}}!",
   "",
-  "Hoje é um dia especial, e toda a equipe do Grupo Capuzzo deseja a você um feliz aniversário!",
+  "Hoje é um dia especial, e toda a equipe do Grupo Capuzzo deseja a você um feliz aniversário! 🎉🎂",
   "",
-  "Que este novo ciclo seja repleto de saúde, prosperidade, conquistas e muitos momentos felizes.",
+  "Que este novo ciclo seja repleto de saúde, prosperidade, conquistas e muitos momentos felizes. ✨",
   "",
   "Obrigado por confiar em nosso trabalho e fazer parte da nossa história. Conte sempre com a gente!",
 ].join("\n");
@@ -112,13 +124,32 @@ export function buildPaymentDueD1Message(
   name: string | null | undefined,
   cota: string | null | undefined,
 ): string {
+  return buildPaymentDueMessage(name, cota, 2);
+}
+
+export function buildPaymentDueMessage(
+  name: string | null | undefined,
+  cota: string | null | undefined,
+  daysBeforeDue: number,
+): string {
   const safeName = formatCustomerFirstName(name);
   const safeCota = formatCota(cota);
+  const dueTiming = daysBeforeDue === 0
+    ? "hoje"
+    : daysBeforeDue === 2
+      ? "em dois dias"
+      : daysBeforeDue === 5
+        ? "em cinco dias"
+        : `em ${daysBeforeDue} dias`;
 
   return replaceTemplateValue(
-    replaceTemplateValue(PAYMENT_DUE_D1_TEMPLATE, "name", safeName),
-    "cota",
-    safeCota,
+    replaceTemplateValue(
+      replaceTemplateValue(PAYMENT_DUE_TEMPLATE, "name", safeName),
+      "cota",
+      safeCota,
+    ),
+    "dueTiming",
+    dueTiming,
   );
 }
 

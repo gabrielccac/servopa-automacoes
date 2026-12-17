@@ -5,34 +5,64 @@ import type { ServopaCustomerRef } from "../lib/servopa/customer-context.js";
 import { HttpClient } from "../lib/servopa/http-client.js";
 import { buildDateScopedReminderIdempotencyKey } from "../lib/idempotency.js";
 import { normalizePhone } from "../lib/parsers.js";
+import { dispatchPaymentReminders, type PendingPaymentReminder } from "../lib/reminders/payment-notifications.js";
 import {
   logReminderProgress,
   parseReminderPayload,
-  sendReminderMessage,
   sleep,
   type ReminderTaskInput,
 } from "../lib/reminders/shared.js";
 import {
   fetchUpcomingPaymentReminderCustomers,
-  getDayAfterTomorrowIsoDateInSaoPaulo,
+  getPaymentDueDateInSaoPaulo,
   type Customer,
 } from "../lib/supabase/customers.js";
 import {
   fetchReminderLogs,
   isTerminalReminderLogStatus,
+  PAYMENT_DUE_DAY_REMINDER_TYPE,
   PAYMENT_DUE_D2_REMINDER_TYPE,
+  PAYMENT_DUE_D5_REMINDER_TYPE,
   upsertReminderLog,
 } from "../lib/supabase/reminder-logs.js";
-import { buildPaymentDueD1Message } from "../lib/whatsapp/templates.js";
+import { buildPaymentDueMessage } from "../lib/whatsapp/templates.js";
 import {
-  getSendResponseExternalId,
   getZApiConfig,
   sendExecutionSummary,
-  type ZApiButtonAction,
   type ZApiSendTextResponse,
 } from "../lib/whatsapp/zapi.js";
 
 type PaymentReminderTaskInput = ReminderTaskInput<Customer>;
+
+type PaymentReminderStage = {
+  key: "d5" | "d2" | "day";
+  daysBeforeDue: 5 | 2 | 0;
+  reminderType: string;
+};
+
+const PAYMENT_REMINDER_STAGES: Record<PaymentReminderStage["key"], PaymentReminderStage> = {
+  d5: { key: "d5", daysBeforeDue: 5, reminderType: PAYMENT_DUE_D5_REMINDER_TYPE },
+  d2: { key: "d2", daysBeforeDue: 2, reminderType: PAYMENT_DUE_D2_REMINDER_TYPE },
+  day: { key: "day", daysBeforeDue: 0, reminderType: PAYMENT_DUE_DAY_REMINDER_TYPE },
+};
+
+function getPaymentReminderStage(payload: unknown): PaymentReminderStage {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return PAYMENT_REMINDER_STAGES.d2;
+  }
+
+  const value = (payload as Record<string, unknown>).paymentStage;
+  if (value === undefined || value === null || value === "") {
+    return PAYMENT_REMINDER_STAGES.d2;
+  }
+
+  const stage = String(value).trim().toLowerCase();
+  if (stage === "d5" || stage === "d2" || stage === "day") {
+    return PAYMENT_REMINDER_STAGES[stage];
+  }
+
+  throw new Error(`Unsupported paymentStage: ${String(value)}`);
+}
 
 const PAYMENT_CUSTOMER_KEYS = ["nr_contrato", "nr_cota", "nr_grupo", "cd_whatsapp"];
 
@@ -90,35 +120,6 @@ function getPrimaryBoleto(
   })[0];
 }
 
-function buildButtonActions(
-  paymentInfo: Awaited<ReturnType<typeof getCustomerPaymentInfo>>,
-): ZApiButtonAction[] {
-  const boleto = getPrimaryBoleto(paymentInfo);
-  if (!boleto) return [];
-
-  const buttonActions: ZApiButtonAction[] = [];
-
-  if (boleto.boleto_url) {
-    buttonActions.push({
-      id: "1",
-      type: "URL",
-      url: boleto.boleto_url,
-      label: "Boleto",
-    });
-  }
-
-  if (boleto.pix_url) {
-    buttonActions.push({
-      id: buttonActions.length === 0 ? "1" : "2",
-      type: "URL",
-      url: boleto.pix_url,
-      label: "Pix",
-    });
-  }
-
-  return buttonActions;
-}
-
 function summarizePaymentReminderResult(result: PaymentReminderResult) {
   if (result.status === "failed") {
     return {
@@ -168,23 +169,23 @@ export const paymentReminder = task({
   maxDuration: 900,
   queue: { concurrencyLimit: 1 },
   run: async (payload: unknown) => {
+    const stage = getPaymentReminderStage(payload);
     const { customers: payloadCustomers, dryRun, respectIdempotency, asOfDate, sendSummary } =
       parseReminderPayload(payload as PaymentReminderTaskInput, PAYMENT_CUSTOMER_KEYS);
     const initialCustomers = await fetchUpcomingPaymentReminderCustomers(
       asOfDate ?? undefined,
       payloadCustomers ?? undefined,
+      stage.daysBeforeDue,
     );
     const fetchedCount = initialCustomers.length;
     const shouldApplyReminderLogFilter = !payloadCustomers || respectIdempotency;
     const shouldPersistReminderLogs = !dryRun;
     const client = new HttpClient(getConfig().servopa);
     const zapiConfig = getZApiConfig();
-    const referenceDate = getDayAfterTomorrowIsoDateInSaoPaulo(
-      asOfDate ? new Date(`${asOfDate}T12:00:00.000Z`) : new Date(),
-    );
+    const referenceDate = getPaymentDueDateInSaoPaulo(asOfDate ?? undefined, stage.daysBeforeDue);
     const idempotencyKeys = initialCustomers.map((customer) =>
       buildDateScopedReminderIdempotencyKey(
-        PAYMENT_DUE_D2_REMINDER_TYPE,
+        stage.reminderType,
         customer.nr_contrato,
         referenceDate,
       ),
@@ -192,7 +193,7 @@ export const paymentReminder = task({
     const existingLogs =
       shouldApplyReminderLogFilter || shouldPersistReminderLogs
         ? await fetchReminderLogs({
-            reminderType: PAYMENT_DUE_D2_REMINDER_TYPE,
+            reminderType: stage.reminderType,
             idempotencyKeys,
           })
         : [];
@@ -200,7 +201,7 @@ export const paymentReminder = task({
     const customers = shouldApplyReminderLogFilter
       ? initialCustomers.filter((customer) => {
           const idempotencyKey = buildDateScopedReminderIdempotencyKey(
-            PAYMENT_DUE_D2_REMINDER_TYPE,
+            stage.reminderType,
             customer.nr_contrato,
             referenceDate,
           );
@@ -210,6 +211,13 @@ export const paymentReminder = task({
 
     const alreadyProcessedCount = initialCustomers.length - customers.length;
     const results: PaymentReminderResult[] = [];
+    const pending: PendingPaymentReminder<{
+      customer: Customer;
+      paymentInfo: Awaited<ReturnType<typeof getCustomerPaymentInfo>>;
+    }>[] = [];
+    let sentMessageCount = 0;
+    let plannedMessageCount = 0;
+    let logErrorCount = 0;
 
     logger.log("Payment reminder selection summary", {
       source: payloadCustomers ? "payload" : "database",
@@ -223,11 +231,11 @@ export const paymentReminder = task({
     });
 
     try {
-      await client.login();
+      if (customers.length > 0) await client.login();
 
       for (const [index, customer] of customers.entries()) {
         const idempotencyKey = buildDateScopedReminderIdempotencyKey(
-          PAYMENT_DUE_D2_REMINDER_TYPE,
+          stage.reminderType,
           customer.nr_contrato,
           referenceDate,
         );
@@ -236,12 +244,14 @@ export const paymentReminder = task({
         try {
           const customerRef = toCustomerRef(customer);
           const paymentInfo = await getCustomerPaymentInfo(client, customerRef);
-          reminderMessage = buildPaymentDueD1Message(
+          reminderMessage = buildPaymentDueMessage(
             customer.nm_consorciado,
             customer.nr_cota,
-          ).replace("vence amanhÃ£!", "vence em dois dias!");
+            stage.daysBeforeDue,
+          );
 
-          if (paymentInfo.paymentStatus !== "eligible") {
+          const primaryBoleto = getPrimaryBoleto(paymentInfo);
+          if (paymentInfo.paymentStatus !== "eligible" || !primaryBoleto) {
             const skippedResult: PaymentReminderResult = {
               customer,
               status: "skipped",
@@ -257,7 +267,7 @@ export const paymentReminder = task({
                 nr_contrato: String(customer.nr_contrato || "").trim(),
                 nm_consorciado: customer.nm_consorciado,
                 cd_whatsapp: customer.cd_whatsapp,
-                reminder_type: PAYMENT_DUE_D2_REMINDER_TYPE,
+                reminder_type: stage.reminderType,
                 reference_date: referenceDate,
                 status: "skipped",
                 message_body: reminderMessage,
@@ -282,7 +292,7 @@ export const paymentReminder = task({
                   nr_contrato: String(customer.nr_contrato || "").trim(),
                   nm_consorciado: customer.nm_consorciado,
                   cd_whatsapp: customer.cd_whatsapp,
-                  reminder_type: PAYMENT_DUE_D2_REMINDER_TYPE,
+                  reminder_type: stage.reminderType,
                   reference_date: referenceDate,
                   status: "skipped",
                   message_body: reminderMessage,
@@ -291,45 +301,22 @@ export const paymentReminder = task({
                 });
               }
             } else {
-              const buttonActions = buildButtonActions(paymentInfo);
-              const { sendMode, sendResponse } = await sendReminderMessage(zapiConfig, {
+              pending.push({
+                context: { customer, paymentInfo },
                 phone,
+                quota: `${customerRef.grupo}.${customerRef.plano}-${customerRef.digito}`,
                 message: reminderMessage,
-                buttonActions,
-                refreshButtonActions: async () => {
-                  const boleto = getPrimaryBoleto(paymentInfo);
-                  if (!boleto) throw new Error("Original boleto is missing");
-                  await refreshCustomerPaymentLinks(client, customerRef, boleto);
-                  return buildButtonActions(paymentInfo);
-                },
-                dryRun,
-              });
-              const status = dryRun ? "dry-run" : "sent";
-
-              results.push({
-                customer,
-                status,
-                paymentInfo,
-                reminderMessage,
-                sendMode,
-                sendResponse,
-              });
-
-              if (shouldPersistReminderLogs) {
-                await upsertReminderLog({
+                boleto: primaryBoleto,
+                refreshLinks: () => refreshCustomerPaymentLinks(client, customerRef, primaryBoleto),
+                log: {
                   idempotency_key: idempotencyKey,
-                  nr_contrato: String(customer.nr_contrato || "").trim(),
+                  nr_contrato: customerRef.nr_contrato,
                   nm_consorciado: customer.nm_consorciado,
                   cd_whatsapp: customer.cd_whatsapp,
-                  reminder_type: PAYMENT_DUE_D2_REMINDER_TYPE,
+                  reminder_type: stage.reminderType,
                   reference_date: referenceDate,
-                  status: "sent",
-                  message_body: reminderMessage,
-                  external_message_id: getSendResponseExternalId(sendResponse),
-                  last_error: null,
-                  sent_at: new Date().toISOString(),
-                });
-              }
+                },
+              });
             }
           }
         } catch (error) {
@@ -346,7 +333,7 @@ export const paymentReminder = task({
               nr_contrato: String(customer.nr_contrato || "").trim(),
               nm_consorciado: customer.nm_consorciado,
               cd_whatsapp: customer.cd_whatsapp,
-              reminder_type: PAYMENT_DUE_D2_REMINDER_TYPE,
+              reminder_type: stage.reminderType,
               reference_date: referenceDate,
               status: "failed",
               message_body: reminderMessage,
@@ -358,17 +345,14 @@ export const paymentReminder = task({
         }
 
         const processedCount = index + 1;
-        const sentLikeCount = results.filter(
-          (result) => result.status === "sent" || result.status === "dry-run",
-        ).length;
         const skippedCount = results.filter((result) => result.status === "skipped").length;
         const errorCount = results.filter((result) => result.status === "failed").length;
 
         logReminderProgress(logger, {
-          label: "Payment reminder",
+          label: "Payment reminder preparation",
           processed: processedCount,
           total: customers.length,
-          sentCount: sentLikeCount,
+          sentCount: 0,
           skippedCount,
           errorCount,
           lastContract: customer.nr_contrato,
@@ -377,6 +361,11 @@ export const paymentReminder = task({
         if (processedCount < customers.length) {
           await sleep(500);
         }
+      }
+      const dispatched = await dispatchPaymentReminders(zapiConfig, pending, dryRun, logger);
+      ({ sentMessageCount, plannedMessageCount, logErrorCount } = dispatched);
+      for (const { context, ...outcome } of dispatched.results) {
+        results.push({ ...context, ...outcome });
       }
     } finally {
       await client.logout().catch(() => undefined);
@@ -403,14 +392,19 @@ export const paymentReminder = task({
     if (sendSummary && !dryRun && !payloadCustomers) {
       await sendExecutionSummary(
         [
-          `Lembrete de pagamento concluído para vencimento em ${referenceDate}.`,
-          `${sentResults.length} mensagens enviadas, ${skippedResults.length} ignoradas e ${failedResults.length} falhas.`,
+          `Lembrete de pagamento ${stage.key} concluído para vencimento em ${referenceDate}.`,
+          `${sentMessageCount} mensagens enviadas, ${skippedResults.length} cotas ignoradas e ${failedResults.length} falhas.`,
+          ...(logErrorCount > 0 ? [`${logErrorCount} registros de envio com erro ao salvar.`] : []),
         ].join("\n"),
       );
     }
 
     return {
       workflow: "payment-reminder",
+      paymentStage: stage.key,
+      reminderType: stage.reminderType,
+      daysBeforeDue: stage.daysBeforeDue,
+      referenceDate,
       source: payloadCustomers ? "payload" : "database",
       dryRun,
       respectIdempotency,
@@ -418,6 +412,9 @@ export const paymentReminder = task({
       alreadyProcessedCount,
       selectedCount: customers.length,
       sentCount: sentResults.length,
+      sentMessageCount,
+      plannedMessageCount,
+      logErrorCount,
       dryRunCount: dryRunResults.length,
       skippedCount: skippedResults.length,
       errorCount: failedResults.length,

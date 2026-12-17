@@ -311,7 +311,9 @@ test("offer selection only returns the highest available Fidelidade level", () =
 
   const choose = (current: Parameters<typeof getNextOfferStep>[0], options: Parameters<typeof getNextOfferStep>[1]) =>
     getNextOfferStep(current, options, [30, 15]);
-  assert.equal(choose(null, available([["FIDELIDADE", 30]])), null);
+  assert.deepEqual(choose(null, available([["FIDELIDADE", 30]])), {
+    lanceType: "FIDELIDADE", pctLance: 30, reminderType: "offer_fidelidade_30",
+  });
   assert.deepEqual(
     choose(
       { tp_lance: "FIXO", pct_lance: 30 },
@@ -402,12 +404,14 @@ test("daily execution summary includes every orchestrated stage", () => {
         customersToInactivateCount: 1,
       },
     },
+    welcome: { sentCount: 2, skippedCount: 1, errorCount: 0 },
     birthday: { sentCount: 1, skippedCount: 2, errorCount: 0 },
     contemplation: { sentCount: 3, skippedCount: 0, errorCount: 1 },
     payment: { sentCount: 4, skippedCount: 1, errorCount: 0, selectedCount: 5 },
     overdue: { sentCount: 6, skippedCount: 2, errorCount: 0, stageEligibleCount: 8 },
   });
 
+  assert.match(summary, /Boas-vindas: 2 enviadas, 1 ignoradas, 0 falhas/);
   assert.match(summary, /Aniversários: 1 enviadas, 2 ignoradas, 0 falhas/);
   assert.match(summary, /Contemplações: 3 enviadas, 0 ignoradas, 1 falhas/);
   assert.match(summary, /Lembrete de pagamento: 4 enviadas, 1 ignoradas, 0 falhas, selecionadas: 5/);

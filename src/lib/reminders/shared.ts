@@ -125,6 +125,7 @@ export async function sendReminderMessage(
     message: string;
     buttonActions: ZApiButtonAction[];
     refreshButtonActions?: () => Promise<ZApiButtonAction[]>;
+    fallbackButtonActions?: ZApiButtonAction[];
     dryRun: boolean;
   },
 ): Promise<{ sendMode: ReminderSendMode; sendResponse: ZApiSendTextResponse | null }> {
@@ -149,12 +150,21 @@ export async function sendReminderMessage(
       }
       break;
     } catch (error) {
-      if (attempt >= 1 || !input.refreshButtonActions) throw error;
-      console.warn("Boleto link validation failed; extracting links again (1/1)");
-      buttonActions = await input.refreshButtonActions();
-      if (!buttonActions.some((button) => button.type === "URL" && button.label === "Boleto")) {
-        throw new Error("Boleto link refresh failed - boleto URL is missing");
+      if (attempt === 0 && input.refreshButtonActions) {
+        console.warn("Boleto link validation failed; extracting links again (1/1)");
+        try {
+          buttonActions = await input.refreshButtonActions();
+          if (!buttonActions.some((button) => button.type === "URL" && button.label === "Boleto")) {
+            throw new Error("Boleto link refresh failed - boleto URL is missing");
+          }
+          continue;
+        } catch (refreshError) {
+          if (!input.fallbackButtonActions) throw refreshError;
+        }
       }
+      if (!input.fallbackButtonActions) throw error;
+      buttonActions = input.fallbackButtonActions;
+      break;
     }
   }
 

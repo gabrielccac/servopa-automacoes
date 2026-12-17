@@ -65,6 +65,21 @@ Timeout ou resposta sem ID deixam a operação incerta. Falha ao persistir a
 conclusão pode deixá-la reservada. Para reversão, interromper consumidores,
 reconciliar as tentativas e conferir logs antes de desligar a flag.
 
+## Fase 2C: efeitos agrupados
+
+Antes do deploy, validar o esquema de reminder_logs com 004 e check_welcome
+e as funções 006 a 008 em ambiente separado. A configuração SERVOPA_EFFECTS
+controla a reserva adicional para ofertas, pagamentos, cobrança, segunda via,
+boas-vindas, registro de lance e comprovante. Não controla o calendário, as
+mensagens administrativas nem a seleção dos fluxos. Não publicar sem revisar
+a ativação de boas-vindas, a rotina das 20h e os boletos D-5, D-2 e D0.
+
+O grupo exige reserva integral. Se qualquer contrato estiver bloqueado, nenhum
+deles recebe a mensagem nessa tentativa. Investigar o conjunto antes de tentar
+outro agrupamento. Para conciliar, comparar o SHA-256 da chave do log com
+operation_key e verificar o protocolo ou ID real no provedor. Uma reserva
+incerta não significa rejeição. Não fazer nova tentativa sem essa verificação.
+
 ## Sequência
 
 | Etapa | Evidência para revisão |

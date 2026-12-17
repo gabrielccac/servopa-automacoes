@@ -9,6 +9,7 @@ export async function fetchOfferGroupConfigs(): Promise<OfferGroupConfig[]> {
 }
 
 export interface OfferReminderCandidate {
+  nm_cpfcnpj_consorciado?: string | null;
   nr_contrato: string | null;
   nm_consorciado: string | null;
   cd_whatsapp: string | null;
@@ -29,7 +30,7 @@ export async function fetchOfferReminderCandidates(options?: {
   contracts?: string[];
 }): Promise<OfferReminderCandidate[]> {
   const filters = [
-    "select=nr_contrato,nm_consorciado,cd_whatsapp,nr_cota,nr_grupo,gp_fidelidade,dt_cancelamento,tp_lance",
+    "select=nr_contrato,nm_consorciado,nm_cpfcnpj_consorciado,cd_whatsapp,nr_cota,nr_grupo,gp_fidelidade,dt_cancelamento,tp_lance",
     "dt_cancelamento=is.null",
     "nr_contrato=not.is.null",
     "nr_cota=not.is.null",

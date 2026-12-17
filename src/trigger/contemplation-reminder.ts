@@ -12,8 +12,6 @@ import {
   type ReminderTaskInput,
 } from "../lib/reminders/shared.js";
 
-type ContemplationReminderTaskInput = ReminderTaskInput<Customer>;
-
 const CONTEMPLATION_CUSTOMER_KEYS = ["nr_contrato"];
 
 export const contemplationReminder = task({
@@ -21,8 +19,10 @@ export const contemplationReminder = task({
   maxDuration: 300,
   queue: { concurrencyLimit: 1 },
   run: async (payload: unknown) => {
+    const todayOnly = typeof payload === "object" && payload !== null &&
+      "todayOnly" in payload && payload.todayOnly === true;
     return runTextReminderWorkflow({
-      payload: payload as ContemplationReminderTaskInput,
+      payload: payload as ReminderTaskInput<Customer>,
       requiredCustomerKeys: CONTEMPLATION_CUSTOMER_KEYS,
       reminderType: CONTEMPLATION_REMINDER_TYPE,
       // Keep the same key when yesterday's contemplation arrives in today's sync.
@@ -30,7 +30,7 @@ export const contemplationReminder = task({
         customer.dt_contemplacao?.slice(0, 10) || asOfDate || getTodayIsoDateInSaoPaulo(),
       logger,
       label: "Contemplation reminder",
-      fetchCustomers: fetchActiveRecentContemplationCustomers,
+      fetchCustomers: (asOfDate) => fetchActiveRecentContemplationCustomers(asOfDate, todayOnly),
       buildMessage: (customer) =>
         buildContemplationReminderMessage(
           customer.nm_consorciado,
