@@ -55,67 +55,80 @@ export function getTodayBrtText(date = new Date()): string {
 function findTodayDownload(
   files: DiscoveredDownloadFile[],
   todayBrt: string,
-  fileNameIncludes: string
+  fileNameIncludes: string,
+  afterFileDate?: string,
 ): DiscoveredDownloadFile | undefined {
-  return files.find(
-    (file) => file.fileDate.startsWith(todayBrt) && file.fileName.toUpperCase().includes(fileNameIncludes)
-  );
+  return files
+    .filter((file) => file.fileDate.startsWith(todayBrt) &&
+      file.fileName.toUpperCase().includes(fileNameIncludes) &&
+      (!afterFileDate || file.fileDate > afterFileDate))
+    .sort((a, b) => b.fileDate.localeCompare(a.fileDate))[0];
 }
 
-export async function fetchOrGenerateDownload(
-  client: HttpClient,
-  options: {
-    fileNameIncludes: string;
-    triggerPayload: {
-      dt_ini: string;
-      dt_fin: string;
-      grupo: string;
-      ano: string;
-      categoria: string;
-    };
-  }
-): Promise<DiscoveredDownloadFile> {
-  const todayBrt = getTodayBrtText();
+interface ReportRequest {
+  fileNameIncludes: string;
+  forceFresh?: boolean;
+  triggerPayload: { dt_ini: string; dt_fin: string; grupo: string; ano: string; categoria: string };
+}
 
-  const downloadsResp = await client.get("/vendas/downloads");
-  if (!downloadsResp.ok) {
-    throw new Error(`Failed to fetch downloads - HTTP ${downloadsResp.status}`);
-  }
+async function listDownloads(client: HttpClient) {
+  const response = await client.get("/vendas/downloads");
+  if (!response.ok) throw new Error(`Failed to fetch downloads - HTTP ${response.status}`);
+  return parseFileTable(await response.text());
+}
 
-  const downloadsHtml = await downloadsResp.text();
-  const existingDownload = findTodayDownload(parseFileTable(downloadsHtml), todayBrt, options.fileNameIncludes);
-  if (existingDownload) {
-    return {
-      ...existingDownload,
-      source: "cached",
-    };
-  }
-
-  console.log(`Generating ${options.fileNameIncludes} download for today...`);
-  const triggerResp = await client.postJson(DOWNLOADS_AJAX_PATH, options.triggerPayload);
-
-  if (!triggerResp.ok) {
-    throw new Error(`Failed to trigger downloads generation - HTTP ${triggerResp.status}`);
+async function collectReports(client: HttpClient, requests: ReportRequest[]) {
+  const today = getTodayBrtText();
+  const initial = await listDownloads(client);
+  const pending = new Map<string, string | undefined>();
+  const ready = new Map<string, DiscoveredDownloadFile>();
+  // One session, sequential requests. Only the portal's report preparation may overlap.
+  for (const { fileNameIncludes: name, triggerPayload, forceFresh } of requests) {
+    const existing = findTodayDownload(initial, today, name);
+    if (existing && !forceFresh) {
+      ready.set(name, { ...existing, source: "cached" });
+      continue;
+    }
+    const response = await client.postJson(DOWNLOADS_AJAX_PATH, triggerPayload);
+    if (!response.ok) throw new Error(`Failed to request ${name} - HTTP ${response.status}`);
+    pending.set(name, existing?.fileDate);
   }
 
-  console.log(`Polling downloads for ${options.fileNameIncludes}...`);
-  for (let attempt = 1; attempt <= DOWNLOADS_POLL_MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 1; pending.size && attempt <= DOWNLOADS_POLL_MAX_ATTEMPTS; attempt++) {
     await sleep(DOWNLOADS_POLL_INTERVAL_MS);
-
-    const pollResp = await client.get("/vendas/downloads");
-    if (!pollResp.ok) {
-      throw new Error(`Failed to poll downloads - HTTP ${pollResp.status}`);
-    }
-
-    const pollHtml = await pollResp.text();
-    const generatedDownload = findTodayDownload(parseFileTable(pollHtml), todayBrt, options.fileNameIncludes);
-    if (generatedDownload) {
-      return {
-        ...generatedDownload,
-        source: "generated",
-      };
+    const files = await listDownloads(client);
+    for (const [name, after] of pending) {
+      const file = findTodayDownload(files, today, name, after);
+      if (file) {
+        ready.set(name, { ...file, source: "generated" });
+        pending.delete(name);
+      }
     }
   }
+  if (pending.size) throw new Error(`Reports not ready: ${[...pending.keys()].join(", ")}`);
+  return requests.map(request => ready.get(request.fileNameIncludes)!);
+}
 
-  throw new Error(`${options.fileNameIncludes} report not generated after ${DOWNLOADS_POLL_MAX_ATTEMPTS} attempts`);
+export async function fetchOrGenerateDownload(client: HttpClient, options: ReportRequest) {
+  return (await collectReports(client, [options]))[0];
+}
+
+export async function fetchDailyReports(client: HttpClient, grouped = false) {
+  const production = {
+    fileNameIncludes: "BD_PRODUCAO",
+    triggerPayload: { dt_ini: "01/01/2025", dt_fin: getTodayBrtText(), grupo: "", ano: "", categoria: "PRO" },
+  };
+  const customers = {
+    fileNameIncludes: "BD_CLIENTES",
+    triggerPayload: { dt_ini: "", dt_fin: "", grupo: "", ano: "", categoria: "CLI" },
+  };
+  const start = Date.now();
+  const reports = grouped ? await collectReports(client, [production, customers]) : [
+    await fetchOrGenerateDownload(client, production),
+    await fetchOrGenerateDownload(client, customers),
+  ];
+  console.info("Daily reports ready", {
+    grouped, elapsedMs: Date.now() - start, sources: reports.map(file => file.source),
+  });
+  return reports;
 }

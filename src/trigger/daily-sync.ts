@@ -1,6 +1,6 @@
 import { logger, task } from "@trigger.dev/sdk";
 import { getConfig } from "../lib/config.js";
-import { fetchOrGenerateDownload, getTodayBrtText, parseFileTable } from "../lib/servopa/downloads.js";
+import { fetchDailyReports, getTodayBrtText, parseFileTable } from "../lib/servopa/downloads.js";
 import { HttpClient } from "../lib/servopa/http-client.js";
 import { parseAsOfDate, readDryRun } from "../lib/reminders/shared.js";
 import {
@@ -76,31 +76,9 @@ export const dailySync = task({
         file.fileName.toUpperCase().includes("DISPONIVEL_PARA_VENDER"),
       );
 
-      logger.log("Fetching or generating BD_PRODUCAO");
-      const productionDownload = await fetchOrGenerateDownload(client, {
-        fileNameIncludes: "BD_PRODUCAO",
-        triggerPayload: {
-          dt_ini: "01/01/2025",
-          dt_fin: getTodayBrtText(),
-          grupo: "",
-          ano: "",
-          categoria: "PRO",
-        },
-      });
-      logger.log("BD_PRODUCAO ready", { file: productionDownload.fileName });
-
-      logger.log("Fetching or generating BD_CLIENTES");
-      const clientesDownload = await fetchOrGenerateDownload(client, {
-        fileNameIncludes: "BD_CLIENTES",
-        triggerPayload: {
-          dt_ini: "",
-          dt_fin: "",
-          grupo: "",
-          ano: "",
-          categoria: "CLI",
-        },
-      });
-      logger.log("BD_CLIENTES ready", { file: clientesDownload.fileName });
+      const [productionDownload, clientesDownload] = await fetchDailyReports(
+        client, process.env.SERVOPA_GROUP_REPORTS === "true",
+      );
 
       const files = [...(latestFile ? [latestFile] : []), ...diversosFiles, productionDownload, clientesDownload];
 
