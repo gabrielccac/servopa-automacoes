@@ -6,7 +6,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --import ./scripts/offline.mjs --test \"src/**/*.test.ts\" .agents/skills/servopa-operations/scripts/check-setup.test.mjs",
-    "verify:offline": "npm run typecheck:strict && npm test && node scripts/verify-fixtures.mjs",
+    "verify:offline": "npm run typecheck:strict && npm test && node scripts/verify-fixtures.mjs && node --import tsx --import ./scripts/offline.mjs --test scripts/diagnose.ts",
+    "diagnose": "node --import tsx --import ./scripts/offline.mjs scripts/diagnose.ts",
     "verify:operations": "node scripts/verify-operations.mjs",
     "check": "npm run typecheck && npm test",
     "typecheck:strict": "tsc --noEmit --noUnusedLocals --noUnusedParameters",
